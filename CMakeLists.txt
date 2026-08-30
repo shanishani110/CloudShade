@@ -37,7 +37,15 @@ target_sources(CloudShade PRIVATE
     Source/CustomLookAndFeel.cpp
     Source/MorphPadComponent.cpp
     Source/AboutView.cpp
-    Source/cloudseed-core/Parameters.cpp)
+    Source/cloudseed-core/Parameters.cpp
+    # Biquad and RandomBuffer are the two pieces of the vendored engine that
+    # aren't header-only -- their function bodies live in these .cpp files,
+    # not in the .h files that declare them. Every other cloudseed-core
+    # class (ReverbController, ReverbChannel, DelayLine, ...) is implemented
+    # entirely inline in its header, so it didn't need an entry here -- but
+    # these two do, or the linker has no code to find for them.
+    Source/cloudseed-core/DSP/Biquad.cpp
+    Source/cloudseed-core/DSP/RandomBuffer.cpp)
 
 target_compile_definitions(CloudShade PUBLIC
     JUCE_WEB_BROWSER=0
