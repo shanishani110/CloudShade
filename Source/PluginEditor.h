@@ -38,6 +38,12 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    // Lets clicking the preset LCD itself open the same LOAD menu the
+    // LOAD button does -- registered as a mouse listener on presetLcdLabel
+    // (see the constructor) rather than overriding anything on the label
+    // itself, since juce::Label has no built-in onClick.
+    void mouseUp (const juce::MouseEvent&) override;
+
 private:
     struct KnobWithLabel
     {

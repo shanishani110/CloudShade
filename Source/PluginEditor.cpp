@@ -68,6 +68,14 @@ CloudShadeAudioProcessorEditor::CloudShadeAudioProcessorEditor (CloudShadeAudioP
     presetLcdLabel.setColour (juce::Label::outlineColourId, CloudShadeColours::amber.withAlpha (0.4f));
     presetLcdLabel.setColour (juce::Label::textColourId, CloudShadeColours::amber);
     presetLcdLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::plain)).withExtraKerningFactor (0.08f));
+    // Clicking the LCD itself opens the same LOAD menu the LOAD button
+    // does -- addMouseListener registers this editor as an ADDITIONAL
+    // listener on presetLcdLabel (it doesn't replace the label's own
+    // handling), and mouseUp() below checks which component the event
+    // actually landed on.
+    presetLcdLabel.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    presetLcdLabel.setTooltip ("Click to load a preset");
+    presetLcdLabel.addMouseListener (this, false);
     addAndMakeVisible (presetLcdLabel);
     refreshPresetDisplay();
 
@@ -290,6 +298,12 @@ void CloudShadeAudioProcessorEditor::paintWordmark (juce::Graphics& g, juce::Rec
 void CloudShadeAudioProcessorEditor::refreshPresetDisplay()
 {
     presetLcdLabel.setText (processorRef.getPresetDisplayText(), juce::dontSendNotification);
+}
+
+void CloudShadeAudioProcessorEditor::mouseUp (const juce::MouseEvent& event)
+{
+    if (event.eventComponent == &presetLcdLabel)
+        showLoadPresetMenu();
 }
 
 //==============================================================================
