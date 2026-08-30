@@ -1,5 +1,25 @@
 cmake_minimum_required(VERSION 3.22)
 
+# Default to a Release (optimized) build when nothing else was requested.
+# This matters more than it looks like it should: Unix Makefiles (what
+# `cmake -B build` on macOS generates unless told otherwise) is a
+# SINGLE-CONFIG generator, meaning the optimization level is locked in at
+# CONFIGURE time by CMAKE_BUILD_TYPE, not at BUILD time -- the --config
+# Release flag on `cmake --build build --config Release` only means
+# anything for multi-config generators like Xcode, and is silently
+# ignored here. Configuring with a plain `cmake -B build` (no
+# -DCMAKE_BUILD_TYPE=...) leaves CMAKE_BUILD_TYPE empty, which means NONE
+# of CMAKE_CXX_FLAGS_RELEASE's "-O3 -DNDEBUG" ever gets applied -- every
+# build silently compiles fully unoptimized (closer to -O0), no matter
+# how the build STEP is invoked. That was happening here: this plugin
+# had been building unoptimized this entire time despite every build
+# using --config Release. This default only kicks in if the build wasn't
+# already configured one way or the other, so `-DCMAKE_BUILD_TYPE=Debug`
+# still works exactly like it always did when you actually want that.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
+endif()
+
 # Build for both Apple Silicon and Intel Macs from this one build, so the
 # plugin works on any Mac you hand it to, not just yours.
 set(CMAKE_OSX_ARCHITECTURES "x86_64;arm64" CACHE STRING "Build architectures for macOS" FORCE)
