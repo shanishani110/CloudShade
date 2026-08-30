@@ -234,13 +234,59 @@ private:
         std::atomic<float>* seedPostDiffusion = nullptr;
     } params;
 
-    // Pushes every current parameter value into the engine via
-    // reverb->SetParameter(). Called once per block from processBlock();
-    // CloudSeedCore's SetParameter() is cheap enough (it just stores the
-    // value and recomputes a handful of derived numbers) that recomputing
-    // all 45 every block is simpler and safer than trying to track which
-    // ones actually changed.
-    void pushAllParametersToEngine (bool frozen);
+    // Sets the flags that are permanently on, and the sub-parameters the
+    // blueprint holds fixed at preset-derived values instead of exposing
+    // as knobs (see the big comment at the top of the .cpp). None of
+    // these are ever derived from a live knob, so unlike the parameters
+    // below they only need to be sent once -- called from prepareToPlay().
+    void pushFixedParametersToEngine();
+
+    // Pushes the ~30 parameters that CAN change from block to block --
+    // but only the ones that actually did since the last block, via
+    // setEngineParameter() below. CloudSeedCore's SetParameter() is NOT
+    // uniformly cheap: eight of its parameter IDs (mostly the late tank's
+    // shape and decay -- see ReverbChannel::SetParameter() in
+    // cloudseed-core/DSP/ReverbChannel.h) rebuild all 12 delay lines on
+    // every single call, which includes a heap allocation inside
+    // RandomBuffer::Generate(). The previous version of this function
+    // called reverb->SetParameter() for all 45 parameters, unconditionally,
+    // on every processBlock() -- and since ReverbController forwards every
+    // call to both the left and right channels, that meant up to 16 of
+    // those expensive, allocating rebuilds every single block, forever,
+    // whether or not a knob had actually moved. That's needless CPU load,
+    // and allocating on the audio thread is a real-time-safety risk in its
+    // own right -- it can stall waiting on a lock another thread is
+    // holding (for example the message thread doing its own allocating
+    // work while a host opens/recreates the plugin editor, which is a
+    // common trigger when a track is selected/deselected). Comparing
+    // against the last value actually sent and skipping the call when
+    // nothing changed fixes both.
+    void pushLiveParametersToEngine (bool frozen);
+
+    // Calls reverb->SetParameter (paramId, value), but only if value is
+    // different from the last value sent for that same paramId. Used by
+    // pushLiveParametersToEngine() -- see the comment there.
+    void setEngineParameter (int paramId, double value);
+
+    // Last value actually sent to reverb->SetParameter() for each
+    // CloudSeedCore parameter ID (indexed by Parameter::<Name>, see
+    // cloudseed-core/Parameters.h), so setEngineParameter() can tell
+    // whether a value has changed since the last block. Every entry
+    // starts as NaN, and NaN never compares equal to anything (including
+    // itself) -- so the very first block after start-up or after
+    // prepareToPlay() always pushes every parameter at least once, same
+    // as the old unconditional behaviour, and every block after that only
+    // pushes what actually moved.
+    std::array<float, (size_t) Cloudseed::Parameter::COUNT> lastSentValue;
+
+    // Smooths the morph pad's raw X/Y values so a fast drag reaches the
+    // engine as a short ramp of small per-block steps instead of one big
+    // instant jump -- see pushLiveParametersToEngine() in the .cpp for why
+    // that matters. Advanced once per block, not once per sample (
+    // CloudSeedCore's own delay-line changes aren't sample-accurate
+    // either), so prepareToPlay() resets it using the block rate
+    // (sampleRate / samplesPerBlock) in place of the sample rate.
+    juce::SmoothedValue<float> smoothedMorphX, smoothedMorphY;
 
     // How far the morph pad's X and Y axes are allowed to push the knobs
     // they ride on top of, in each direction -- e.g. 0.35 means a knob

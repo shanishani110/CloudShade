@@ -10,6 +10,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Presets.h"
+#include <limits>
 
 // Parameter is a namespace of plain int constants (Cloudseed::Parameter::
 // InputMix, etc. -- see cloudseed-core/Parameters.h), not a class or enum.
@@ -104,9 +105,32 @@ void CloudShadeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
     reverb->SetSamplerate ((int) sampleRate);
     reverb->ClearBuffers();
 
+    // The flags/fixed-value parameters only need to be sent once, not
+    // every block -- see pushFixedParametersToEngine()'s declaration in
+    // the header.
+    pushFixedParametersToEngine();
+
+    // Forget whatever was previously sent for the live parameters, so the
+    // very next processBlock() does one full push to bring the freshly
+    // (re)configured engine fully up to date -- see setEngineParameter().
+    lastSentValue.fill (std::numeric_limits<float>::quiet_NaN());
+
+    // Advance the morph pad's smoothing once per block rather than once
+    // per sample (see the member comment in the header) -- so it needs to
+    // ramp over a number of *blocks*, not a number of *samples*. Feeding
+    // reset() the block rate instead of the sample rate makes its time
+    // argument (in seconds) work out correctly either way.
+    const double blockRate = samplesPerBlock > 0
+        ? sampleRate / (double) samplesPerBlock
+        : sampleRate;
+    smoothedMorphX.reset (blockRate, 0.03); // 30ms ramp
+    smoothedMorphY.reset (blockRate, 0.03);
+    smoothedMorphX.setCurrentAndTargetValue (params.morphX->load());
+    smoothedMorphY.setCurrentAndTargetValue (params.morphY->load());
+
     // Silent stand-in input fed to the engine while Freeze is on, so new
     // material stops arriving but the engine keeps running (and its
-    // existing tail keeps circulating). See pushAllParametersToEngine()
+    // existing tail keeps circulating). See pushLiveParametersToEngine()
     // and processBlock() below.
     silenceBuffer.setSize (1, samplesPerBlock);
     silenceBuffer.clear();
@@ -134,7 +158,7 @@ bool CloudShadeAudioProcessor::isBusesLayoutSupported (const BusesLayout& layout
 #endif
 
 //==============================================================================
-void CloudShadeAudioProcessor::pushAllParametersToEngine (bool frozen)
+void CloudShadeAudioProcessor::pushFixedParametersToEngine()
 {
     // ---- Always-on flags the blueprint doesn't expose as switches --
     // every one of CloudSeedCore's 45 parameters has to be set to
@@ -164,66 +188,96 @@ void CloudShadeAudioProcessor::pushAllParametersToEngine (bool frozen)
     // shelf sits at stays fixed here. ----
     reverb->SetParameter (Parameter::EqLowFreq, 0.39);
     reverb->SetParameter (Parameter::EqHighFreq, 0.51);
+}
 
+void CloudShadeAudioProcessor::setEngineParameter (int paramId, double value)
+{
+    auto& cached = lastSentValue[(size_t) paramId];
+
+    // NaN never compares equal to anything, including another NaN -- so
+    // this is also how the very first call for a given paramId always
+    // gets through, since lastSentValue starts out entirely NaN (see
+    // prepareToPlay()). No precision is lost going float -> double here:
+    // every value this is called with already started life as a float
+    // (either straight from a juce::AudioParameterFloat, or computed from
+    // one), and float -> double widening is always exact.
+    if (value != (double) cached)
+    {
+        reverb->SetParameter (paramId, value);
+        cached = (float) value;
+    }
+}
+
+void CloudShadeAudioProcessor::pushLiveParametersToEngine (bool frozen)
+{
     // ---- Input ----
-    reverb->SetParameter (Parameter::InputMix, params.inputMix->load());
-    reverb->SetParameter (Parameter::LowCut,   params.lowCut->load());
-    reverb->SetParameter (Parameter::HighCut,  params.highCut->load());
+    setEngineParameter (Parameter::InputMix, params.inputMix->load());
+    setEngineParameter (Parameter::LowCut,   params.lowCut->load());
+    setEngineParameter (Parameter::HighCut,  params.highCut->load());
 
     // ---- Early Reflections ----
-    reverb->SetParameter (Parameter::TapCount,    params.tapCount->load());
-    reverb->SetParameter (Parameter::TapDecay,    params.tapDecay->load());
-    reverb->SetParameter (Parameter::TapPredelay, params.tapPredelay->load());
-    reverb->SetParameter (Parameter::TapLength,   params.tapLength->load());
+    setEngineParameter (Parameter::TapCount,    params.tapCount->load());
+    setEngineParameter (Parameter::TapDecay,    params.tapDecay->load());
+    setEngineParameter (Parameter::TapPredelay, params.tapPredelay->load());
+    setEngineParameter (Parameter::TapLength,   params.tapLength->load());
 
     // ---- Diffusion Network ----
-    reverb->SetParameter (Parameter::EarlyDiffuseCount,     params.earlyCount->load());
-    reverb->SetParameter (Parameter::EarlyDiffuseModAmount, params.earlyMod->load());
+    setEngineParameter (Parameter::EarlyDiffuseCount,     params.earlyCount->load());
+    setEngineParameter (Parameter::EarlyDiffuseModAmount, params.earlyMod->load());
     // Freeze pushes both diffuser feedbacks to lossless (1.0) as well as
     // the tank's decay below, so whatever's already diffusing keeps
     // circulating instead of dying away.
-    reverb->SetParameter (Parameter::EarlyDiffuseFeedback,
-                           frozen ? 1.0 : params.earlyFeedback->load());
-    reverb->SetParameter (Parameter::LateDiffuseModAmount, params.lateMod->load());
-    reverb->SetParameter (Parameter::LateDiffuseFeedback,
-                           frozen ? 1.0 : params.lateFeedback->load());
+    setEngineParameter (Parameter::EarlyDiffuseFeedback,
+                         frozen ? 1.0 : params.earlyFeedback->load());
+    setEngineParameter (Parameter::LateDiffuseModAmount, params.lateMod->load());
+    setEngineParameter (Parameter::LateDiffuseFeedback,
+                         frozen ? 1.0 : params.lateFeedback->load());
 
     // ---- Reverb Tank + Morph Pad ----
     // The morph pad is a relative offset layered on top of these four
     // base knob values, not a separate parameter of its own -- see
     // applyMorphOffset() above and the big comment in PluginProcessor.h.
-    const float morphX = params.morphX->load();
-    const float morphY = params.morphY->load();
+    // The pad's raw X/Y are smoothed first (one step per block -- see the
+    // member comment in the header) so a fast drag reaches the engine as
+    // a short ramp of small steps instead of one big instant jump, which
+    // is what was causing the audible clicks: CloudSeedCore's delay lines
+    // don't crossfade an abrupt length change, they just jump straight to
+    // it (see DelayLine::SetDelay() in cloudseed-core/DSP/DelayLine.h),
+    // so smaller steps mean smaller (though not perfectly zero) clicks.
+    smoothedMorphX.setTargetValue (params.morphX->load());
+    smoothedMorphY.setTargetValue (params.morphY->load());
+    const float morphX = smoothedMorphX.getNextValue();
+    const float morphY = smoothedMorphY.getNextValue();
 
-    reverb->SetParameter (Parameter::LateLineCount,
-                           applyMorphOffset (params.lineCount->load(), morphX, morphOffsetRange));
-    reverb->SetParameter (Parameter::LateLineSize,
-                           applyMorphOffset (params.lineSize->load(), morphX, morphOffsetRange));
-    reverb->SetParameter (Parameter::LateDiffuseCount,
-                           applyMorphOffset (params.lateCount->load(), morphY, morphOffsetRange));
-    reverb->SetParameter (Parameter::LateLineModAmount,
-                           applyMorphOffset (params.modAmount->load(), morphY, morphOffsetRange));
+    setEngineParameter (Parameter::LateLineCount,
+                         applyMorphOffset (params.lineCount->load(), morphX, morphOffsetRange));
+    setEngineParameter (Parameter::LateLineSize,
+                         applyMorphOffset (params.lineSize->load(), morphX, morphOffsetRange));
+    setEngineParameter (Parameter::LateDiffuseCount,
+                         applyMorphOffset (params.lateCount->load(), morphY, morphOffsetRange));
+    setEngineParameter (Parameter::LateLineModAmount,
+                         applyMorphOffset (params.modAmount->load(), morphY, morphOffsetRange));
 
-    reverb->SetParameter (Parameter::LateLineDecay, frozen ? 1.0 : params.lineDecay->load());
-    reverb->SetParameter (Parameter::LateLineModRate, params.modRate->load());
-    reverb->SetParameter (Parameter::LateMode, params.prePost->load());
+    setEngineParameter (Parameter::LateLineDecay, frozen ? 1.0 : params.lineDecay->load());
+    setEngineParameter (Parameter::LateLineModRate, params.modRate->load());
+    setEngineParameter (Parameter::LateMode, params.prePost->load());
 
     // ---- Tone / EQ ----
-    reverb->SetParameter (Parameter::EqCutoff,   params.lowpass->load());
-    reverb->SetParameter (Parameter::EqLowGain,  params.lowShelf->load());
-    reverb->SetParameter (Parameter::EqHighGain, params.highShelf->load());
-    reverb->SetParameter (Parameter::EqCrossSeed, params.crossSeed->load());
+    setEngineParameter (Parameter::EqCutoff,   params.lowpass->load());
+    setEngineParameter (Parameter::EqLowGain,  params.lowShelf->load());
+    setEngineParameter (Parameter::EqHighGain, params.highShelf->load());
+    setEngineParameter (Parameter::EqCrossSeed, params.crossSeed->load());
 
     // ---- Output ----
-    reverb->SetParameter (Parameter::DryOut,   params.dryOut->load());
-    reverb->SetParameter (Parameter::EarlyOut, params.earlyOut->load());
-    reverb->SetParameter (Parameter::LateOut,  params.lateOut->load());
+    setEngineParameter (Parameter::DryOut,   params.dryOut->load());
+    setEngineParameter (Parameter::EarlyOut, params.earlyOut->load());
+    setEngineParameter (Parameter::LateOut,  params.lateOut->load());
 
     // ---- Texture seeds (rolled by the Reseed button, see reseedTexture()) ----
-    reverb->SetParameter (Parameter::SeedTap,           params.seedTap->load());
-    reverb->SetParameter (Parameter::SeedDiffusion,     params.seedDiffusion->load());
-    reverb->SetParameter (Parameter::SeedDelay,         params.seedDelay->load());
-    reverb->SetParameter (Parameter::SeedPostDiffusion, params.seedPostDiffusion->load());
+    setEngineParameter (Parameter::SeedTap,           params.seedTap->load());
+    setEngineParameter (Parameter::SeedDiffusion,     params.seedDiffusion->load());
+    setEngineParameter (Parameter::SeedDelay,         params.seedDelay->load());
+    setEngineParameter (Parameter::SeedPostDiffusion, params.seedPostDiffusion->load());
 }
 
 //==============================================================================
@@ -244,7 +298,7 @@ void CloudShadeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         return; // buffer already holds the untouched input -- true passthrough
 
     const bool frozen = params.freeze->load() > 0.5f;
-    pushAllParametersToEngine (frozen);
+    pushLiveParametersToEngine (frozen);
 
     const int numInputChannels = getTotalNumInputChannels();
 
