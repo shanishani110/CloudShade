@@ -55,11 +55,19 @@ CloudShadeAudioProcessorEditor::CloudShadeAudioProcessorEditor (CloudShadeAudioP
     };
     addAndMakeVisible (nextPresetButton);
 
+    loadPresetButton.setTooltip ("Load a saved preset, browse the factory library, or import a preset file");
+    loadPresetButton.onClick = [this] { showLoadPresetMenu(); };
+    addAndMakeVisible (loadPresetButton);
+
+    savePresetButton.setTooltip ("Save the current sound as a new preset");
+    savePresetButton.onClick = [this] { showSavePresetDialog(); };
+    addAndMakeVisible (savePresetButton);
+
     presetLcdLabel.setJustificationType (juce::Justification::centred);
     presetLcdLabel.setColour (juce::Label::backgroundColourId, CloudShadeColours::lcdBackground);
     presetLcdLabel.setColour (juce::Label::outlineColourId, CloudShadeColours::amber.withAlpha (0.4f));
     presetLcdLabel.setColour (juce::Label::textColourId, CloudShadeColours::amber);
-    presetLcdLabel.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::plain)).withExtraKerningFactor (0.08f));
+    presetLcdLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::plain)).withExtraKerningFactor (0.08f));
     addAndMakeVisible (presetLcdLabel);
     refreshPresetDisplay();
 
@@ -89,9 +97,27 @@ CloudShadeAudioProcessorEditor::CloudShadeAudioProcessorEditor (CloudShadeAudioP
 
     // ---- Row 1: Output ----
     setupZoneTitle (outputTitle, "OUTPUT");
-    setupFader (dryOutSlider,   dryOutLabel,   "Dry");
+    setupFader (mixSlider, mixLabel, "Mix");
     setupFader (earlyOutSlider, earlyOutLabel, "Early");
     setupFader (lateOutSlider,  lateOutLabel,  "Late");
+
+    // Mix's persistent "NN%" readout -- see the member comment in
+    // PluginEditor.h. onValueChange fires for BOTH a manual drag and a
+    // programmatic slider.setValue() (host automation, preset load,
+    // undo/redo all flow through mixAttachment's own setValue() call,
+    // which uses sendNotificationSync -- see JUCE's SliderParameterAttachment),
+    // so this one callback keeps the readout right in every case, not
+    // just while dragging.
+    mixValueLabel.setJustificationType (juce::Justification::centred);
+    mixValueLabel.setColour (juce::Label::textColourId, CloudShadeColours::cyan);
+    mixValueLabel.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+    addAndMakeVisible (mixValueLabel);
+
+    mixSlider.onValueChange = [this]
+    {
+        mixValueLabel.setText (juce::String (juce::roundToInt (mixSlider.getValue() * 100.0)) + "%",
+                                juce::dontSendNotification);
+    };
 
     // ---- Row 2: Diffusion Network ----
     setupZoneTitle (diffusionTitle, "DIFFUSION NETWORK");
@@ -122,7 +148,7 @@ CloudShadeAudioProcessorEditor::CloudShadeAudioProcessorEditor (CloudShadeAudioP
     performanceCaption.setText ("PERFORMANCE", juce::dontSendNotification);
     performanceCaption.setJustificationType (juce::Justification::centred);
     performanceCaption.setColour (juce::Label::textColourId, CloudShadeColours::muted);
-    performanceCaption.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)).withExtraKerningFactor (0.1f));
+    performanceCaption.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.1f));
     addAndMakeVisible (performanceCaption);
 
     setupSwitch (freezeSwitch, freezeLabel, "Freeze");
@@ -163,7 +189,7 @@ CloudShadeAudioProcessorEditor::CloudShadeAudioProcessorEditor (CloudShadeAudioP
     lowpassAttachment   = std::make_unique<SliderAttachment> (state, ParamIDs::lowpass,   lowpassKnob.slider);
     crossSeedAttachment = std::make_unique<SliderAttachment> (state, ParamIDs::crossSeed, crossSeedKnob.slider);
 
-    dryOutAttachment   = std::make_unique<SliderAttachment> (state, ParamIDs::dryOut,   dryOutSlider);
+    mixAttachment = std::make_unique<SliderAttachment> (state, ParamIDs::mix, mixSlider);
     earlyOutAttachment = std::make_unique<SliderAttachment> (state, ParamIDs::earlyOut, earlyOutSlider);
     lateOutAttachment  = std::make_unique<SliderAttachment> (state, ParamIDs::lateOut,  lateOutSlider);
 
@@ -194,7 +220,7 @@ void CloudShadeAudioProcessorEditor::setupKnob (KnobWithLabel& knob, const juce:
     knob.label.setText (labelText, juce::dontSendNotification);
     knob.label.setJustificationType (juce::Justification::centred);
     knob.label.setColour (juce::Label::textColourId, CloudShadeColours::muted);
-    knob.label.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::plain)).withExtraKerningFactor (0.02f));
+    knob.label.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::plain)).withExtraKerningFactor (0.02f));
     knob.label.setMinimumHorizontalScale (0.7f);
 
     addAndMakeVisible (knob.slider);
@@ -210,7 +236,7 @@ void CloudShadeAudioProcessorEditor::setupFader (juce::Slider& slider, juce::Lab
     label.setText (labelText, juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centred);
     label.setColour (juce::Label::textColourId, CloudShadeColours::muted);
-    label.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::plain)));
+    label.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::plain)));
 
     addAndMakeVisible (slider);
     addAndMakeVisible (label);
@@ -223,7 +249,7 @@ void CloudShadeAudioProcessorEditor::setupSwitch (juce::ToggleButton& button, ju
     label.setText (labelText, juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centred);
     label.setColour (juce::Label::textColourId, CloudShadeColours::muted);
-    label.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)).withExtraKerningFactor (0.04f));
+    label.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)).withExtraKerningFactor (0.04f));
     addAndMakeVisible (label);
 }
 
@@ -232,7 +258,7 @@ void CloudShadeAudioProcessorEditor::setupZoneTitle (juce::Label& label, const j
     label.setText (text, juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centredLeft);
     label.setColour (juce::Label::textColourId, CloudShadeColours::muted);
-    label.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)).withExtraKerningFactor (0.07f));
+    label.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.07f));
     addAndMakeVisible (label);
 }
 
@@ -263,15 +289,160 @@ void CloudShadeAudioProcessorEditor::paintWordmark (juce::Graphics& g, juce::Rec
 
 void CloudShadeAudioProcessorEditor::refreshPresetDisplay()
 {
-    const auto& presets = getFactoryPresets();
-    const int index = processorRef.getCurrentPresetIndex();
+    presetLcdLabel.setText (processorRef.getPresetDisplayText(), juce::dontSendNotification);
+}
 
-    juce::String text = "NO PRESET";
-    if (juce::isPositiveAndBelow (index, presets.size()))
-        text = "PRESET " + juce::String (index + 1).paddedLeft ('0', 2) + " - "
-               + presets[(size_t) index].name.toUpperCase();
+//==============================================================================
+void CloudShadeAudioProcessorEditor::showSavePresetDialog()
+{
+    // Prefills with whatever's currently active -- the loaded user
+    // preset's own name if there is one, else the active factory
+    // preset's name, else blank -- so re-saving over the same name (or
+    // just tweaking it slightly) is a single click away, the same
+    // convenience SH Sixty's own save dialog gives.
+    juce::String prefillName = processorRef.getCurrentUserPresetName();
+    if (prefillName.isEmpty())
+    {
+        const auto& factoryPresets = getFactoryPresets();
+        const int index = processorRef.getCurrentPresetIndex();
+        if (juce::isPositiveAndBelow (index, factoryPresets.size()))
+            prefillName = factoryPresets[(size_t) index].name;
+    }
 
-    presetLcdLabel.setText (text, juce::dontSendNotification);
+    savePresetDialog = std::make_unique<juce::AlertWindow> ("Save Preset",
+                                                              "Name this preset:",
+                                                              juce::MessageBoxIconType::NoIcon,
+                                                              this);
+    savePresetDialog->addTextEditor ("presetName", prefillName);
+    savePresetDialog->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    savePresetDialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    // enterModalState() returns immediately rather than blocking (see
+    // savePresetDialog's own comment in the header for why it's kept as a
+    // member) -- the callback below is what actually runs once the user
+    // picks Save or Cancel, however much later that is, which could be
+    // after this editor itself has been closed/destroyed (e.g. the host
+    // closes the plugin window while the dialog is still open) -- so this
+    // guards with a SafePointer rather than capturing a raw `this`.
+    juce::Component::SafePointer<CloudShadeAudioProcessorEditor> safeThis (this);
+    savePresetDialog->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis] (int result)
+    {
+        if (safeThis == nullptr)
+            return; // editor is gone -- savePresetDialog (and everything else) went with it
+
+        if (result == 1) // Save
+        {
+            // Read the typed name out BEFORE resetting the dialog below --
+            // deleteWhenDismissed is false precisely so savePresetDialog
+            // is still a live object right here.
+            const auto name = safeThis->savePresetDialog->getTextEditorContents ("presetName");
+            if (safeThis->processorRef.saveCurrentStateAsUserPreset (name))
+                safeThis->refreshPresetDisplay();
+        }
+
+        safeThis->savePresetDialog.reset();
+    }), false);
+}
+
+void CloudShadeAudioProcessorEditor::showLoadPresetMenu()
+{
+    const auto names = processorRef.getUserPresetNames();
+    const auto& factoryPresets = getFactoryPresets();
+
+    // Fixed, well-separated ID ranges for the three kinds of menu item, so
+    // none of them can ever collide no matter how many factory or saved
+    // presets exist. 0 is reserved by JUCE itself (showMenuAsync's
+    // callback passes 0 when the menu is dismissed without picking
+    // anything), so these all start above that.
+    constexpr int importItemId    = 1;
+    constexpr int factoryItemBase = 10;
+    constexpr int userItemBase    = 100;
+
+    juce::PopupMenu menu;
+    menu.addItem (importItemId, "Import from file...");
+
+    juce::PopupMenu factoryMenu;
+    for (int i = 0; i < (int) factoryPresets.size(); ++i)
+        factoryMenu.addItem (factoryItemBase + i, factoryPresets[(size_t) i].name);
+    menu.addSubMenu ("Factory Presets", factoryMenu);
+
+    menu.addSeparator();
+    if (names.isEmpty())
+    {
+        menu.addItem (99, "No saved presets yet", false); // disabled -- nothing to pick
+    }
+    else
+    {
+        for (int i = 0; i < names.size(); ++i)
+            menu.addItem (userItemBase + i, names[i]);
+    }
+
+    // showMenuAsync's callback can likewise fire after this editor is
+    // closed/destroyed (the menu can stay open after the window that
+    // spawned it is gone) -- same SafePointer guard as
+    // showSavePresetDialog() above, rather than capturing a raw `this`.
+    juce::Component::SafePointer<CloudShadeAudioProcessorEditor> safeThis (this);
+    const int factoryCount = (int) factoryPresets.size();
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (loadPresetButton),
+                         [safeThis, names, factoryCount, importItemId, factoryItemBase, userItemBase] (int result)
+                         {
+                             if (safeThis == nullptr)
+                                 return;
+
+                             if (result == importItemId)
+                             {
+                                 safeThis->importPresetFromFile();
+                                 return;
+                             }
+
+                             const int factoryIndex = result - factoryItemBase;
+                             if (juce::isPositiveAndBelow (factoryIndex, factoryCount))
+                             {
+                                 safeThis->processorRef.loadFactoryPreset (factoryIndex);
+                                 safeThis->refreshPresetDisplay();
+                                 return;
+                             }
+
+                             const int userIndex = result - userItemBase;
+                             if (! juce::isPositiveAndBelow (userIndex, names.size()))
+                                 return; // dismissed, or the disabled placeholder item
+
+                             if (safeThis->processorRef.loadUserPreset (names[userIndex]))
+                                 safeThis->refreshPresetDisplay();
+                         });
+}
+
+void CloudShadeAudioProcessorEditor::importPresetFromFile()
+{
+    // Defaults to opening right in the presets folder -- still handy for
+    // re-importing/duplicating an existing one -- but, being a real OS
+    // file browser, the user can navigate anywhere from there: Downloads,
+    // Desktop, wherever a .cloudshadepreset file someone sent them
+    // actually landed.
+    presetImportChooser = std::make_unique<juce::FileChooser> (
+        "Import a CloudShade preset...",
+        CloudShadeAudioProcessor::getUserPresetsFolder(),
+        "*.cloudshadepreset");
+
+    constexpr auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+
+    // Same SafePointer guard as every other async callback in this file --
+    // the editor can close while this dialog is still open.
+    juce::Component::SafePointer<CloudShadeAudioProcessorEditor> safeThis (this);
+    presetImportChooser->launchAsync (flags, [safeThis] (const juce::FileChooser& chooser)
+    {
+        if (safeThis == nullptr)
+            return;
+
+        const auto file = chooser.getResult();
+        if (file != juce::File() && safeThis->processorRef.importUserPreset (file))
+            safeThis->refreshPresetDisplay();
+
+        // Reset AFTER using the chooser above -- launchAsync's own docs
+        // warn that deleting the FileChooser is how you'd cancel it, so
+        // this waits until the result has actually been read out.
+        safeThis->presetImportChooser.reset();
+    });
 }
 
 //==============================================================================
@@ -351,13 +522,24 @@ void CloudShadeAudioProcessorEditor::resized()
         wordmarkBounds = brand.removeFromTop (30);
     }
 
-    // ---- Preset display ----
+    // ---- Preset display -- [LOAD] gap [<] [LCD] [>] gap [SAVE], all
+    // centred as one group in the preset bar. ----
     {
-        auto centred = presetBarBounds.withSizeKeepingCentre (260, presetBarBounds.getHeight());
-        prevPresetButton.setBounds (centred.removeFromLeft (28));
-        nextPresetButton.setBounds (centred.removeFromRight (28));
-        centred.reduce (6, 0);
-        presetLcdLabel.setBounds (centred);
+        constexpr int prevNextWidth = 28;
+        constexpr int saveLoadWidth = 56;
+        constexpr int gap = 8;
+        constexpr int displayWidth = 192;
+        constexpr int barWidth = saveLoadWidth * 2 + prevNextWidth * 2 + displayWidth + gap * 2;
+
+        auto bar = juce::Rectangle<int> (barWidth, presetBarBounds.getHeight())
+                       .withCentre (presetBarBounds.getCentre());
+        loadPresetButton.setBounds (bar.removeFromLeft (saveLoadWidth));
+        bar.removeFromLeft (gap);
+        savePresetButton.setBounds (bar.removeFromRight (saveLoadWidth));
+        bar.removeFromRight (gap);
+        prevPresetButton.setBounds (bar.removeFromLeft (prevNextWidth));
+        nextPresetButton.setBounds (bar.removeFromRight (prevNextWidth));
+        presetLcdLabel.setBounds (bar);
     }
 
     // ---- Main panel zones ----
@@ -384,21 +566,24 @@ void CloudShadeAudioProcessorEditor::resized()
     auto zoneContent = [] (juce::Rectangle<int> zone, juce::Label& title) -> juce::Rectangle<int>
     {
         auto inner = zone.reduced (10, 8);
-        title.setBounds (inner.removeFromTop (14));
+        title.setBounds (inner.removeFromTop (18));
         inner.removeFromTop (4);
         return inner;
     };
 
     auto layoutKnob = [] (KnobWithLabel& knob, juce::Rectangle<int> slot)
     {
-        auto labelSlot = slot.removeFromBottom (22);
+        auto labelSlot = slot.removeFromBottom (28);
         knob.slider.setBounds (slot.reduced (4));
         knob.label.setBounds (labelSlot);
     };
 
-    auto layoutFader = [] (juce::Slider& slider, juce::Label& label, juce::Rectangle<int> slot)
+    auto layoutFader = [] (juce::Slider& slider, juce::Label& label, juce::Rectangle<int> slot,
+                           juce::Label* valueLabel = nullptr)
     {
-        auto labelSlot = slot.removeFromBottom (13);
+        if (valueLabel != nullptr)
+            valueLabel->setBounds (slot.removeFromTop (18));
+        auto labelSlot = slot.removeFromBottom (16);
         slider.setBounds (slot.reduced (16, 4));
         label.setBounds (labelSlot);
     };
@@ -432,7 +617,7 @@ void CloudShadeAudioProcessorEditor::resized()
     {
         auto content = zoneContent (outputZone, outputTitle);
         const int w = content.getWidth() / 3;
-        layoutFader (dryOutSlider,   dryOutLabel,   content.removeFromLeft (w));
+        layoutFader (mixSlider, mixLabel, content.removeFromLeft (w), &mixValueLabel);
         layoutFader (earlyOutSlider, earlyOutLabel, content.removeFromLeft (w));
         layoutFader (lateOutSlider,  lateOutLabel,  content);
     }
@@ -484,7 +669,7 @@ void CloudShadeAudioProcessorEditor::resized()
     // ---- Performance (always visible, below both rows) ----
     {
         auto footer = footerBounds;
-        performanceCaption.setBounds (footer.removeFromTop (16));
+        performanceCaption.setBounds (footer.removeFromTop (19));
         footer.removeFromTop (6);
 
         auto switchesRow = footer;
@@ -492,7 +677,7 @@ void CloudShadeAudioProcessorEditor::resized()
 
         auto layoutFooterSwitch = [] (juce::ToggleButton& button, juce::Label& label, juce::Rectangle<int> slot)
         {
-            auto labelSlot = slot.removeFromBottom (14);
+            auto labelSlot = slot.removeFromBottom (17);
             button.setBounds (slot.withSizeKeepingCentre (64, 24));
             label.setBounds (labelSlot);
         };

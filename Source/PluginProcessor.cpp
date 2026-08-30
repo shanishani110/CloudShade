@@ -11,6 +11,7 @@
 #include "PluginEditor.h"
 #include "Presets.h"
 #include <limits>
+#include <cmath>
 
 // Parameter is a namespace of plain int constants (Cloudseed::Parameter::
 // InputMix, etc. -- see cloudseed-core/Parameters.h), not a class or enum.
@@ -82,7 +83,7 @@ CloudShadeAudioProcessor::CloudShadeAudioProcessor()
     params.lowpass    = apvts.getRawParameterValue (ParamIDs::lowpass);
     params.crossSeed  = apvts.getRawParameterValue (ParamIDs::crossSeed);
 
-    params.dryOut   = apvts.getRawParameterValue (ParamIDs::dryOut);
+    params.mix = apvts.getRawParameterValue (ParamIDs::mix);
     params.earlyOut = apvts.getRawParameterValue (ParamIDs::earlyOut);
     params.lateOut  = apvts.getRawParameterValue (ParamIDs::lateOut);
 
@@ -108,6 +109,13 @@ void CloudShadeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
     // this always runs, even on the early-out below.
     silenceBuffer.setSize (1, samplesPerBlock);
     silenceBuffer.clear();
+
+    // Sized (and, like silenceBuffer above, resized) unconditionally on
+    // every prepareToPlay() call, even the redundant-same-config ones the
+    // early-out below skips past -- cheap either way, and keeps it
+    // correctly sized for whatever samplesPerBlock the host is using right
+    // now. See processBlock() for how it's actually used.
+    dryScratchBuffer.setSize (2, samplesPerBlock);
 
     // Some hosts call prepareToPlay() again with the EXACT same sample
     // rate and block size it already had -- Cubase does this as a side
@@ -210,6 +218,18 @@ void CloudShadeAudioProcessor::pushFixedParametersToEngine()
     reverb->SetParameter (Parameter::EqHighShelfEnabled, 1.0);
     reverb->SetParameter (Parameter::EqLowpassEnabled, 1.0);
 
+    // ---- Permanently zero the engine's OWN internal dry/wet blend --
+    // CloudShade's Mix knob is now a true dry/wet crossfade done at the
+    // plugin level (see the equal-power blend at the end of
+    // processBlock()), not a per-block resend of the engine's own
+    // internal DryOut level the way the old "Dry Out" knob worked.
+    // Leaving the engine's own DryOut at anything but 0 would double up
+    // the dry signal -- once from here, once again from processBlock()'s
+    // own crossfade -- so it's fixed permanently off: the engine now
+    // always hands back a fully wet (early + late only) signal, and
+    // CloudShade's Mix knob owns 100% of the dry/wet balance itself.
+    reverb->SetParameter (Parameter::DryOut, 0.0);
+
     // ---- Fixed sub-parameters the blueprint condenses into a single
     // "Mod" knob per row (see the Diffusion Network zone in the
     // blueprint's legend) -- the Mod Rate and Delay half of each pair
@@ -306,7 +326,11 @@ void CloudShadeAudioProcessor::pushLiveParametersToEngine (bool frozen)
     setEngineParameter (Parameter::EqCrossSeed, params.crossSeed->load());
 
     // ---- Output ----
-    setEngineParameter (Parameter::DryOut,   params.dryOut->load());
+    // DryOut itself is NOT pushed here any more -- it's permanently fixed
+    // at 0 in pushFixedParametersToEngine() now that Mix is a true
+    // dry/wet crossfade done in processBlock(). Early/Late Out stay as
+    // before: internal balance between the early-reflections and late-tank
+    // wet signal, independent of the overall Mix blend.
     setEngineParameter (Parameter::EarlyOut, params.earlyOut->load());
     setEngineParameter (Parameter::LateOut,  params.lateOut->load());
 
@@ -362,7 +386,38 @@ void CloudShadeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         inR = silenceBuffer.getWritePointer (0);
     }
 
+    // ---- Mix (dry/wet) ----
+    // Capture whatever's actually about to go INTO the engine (the real
+    // input, or silence during Freeze -- inL/inR already reflect that)
+    // into a scratch buffer before calling Process(). outL/outR alias the
+    // very same underlying buffer as inL/inR in the normal (non-Freeze)
+    // case, so Process() would otherwise overwrite the dry content in
+    // place before there's any chance to blend it back in afterwards.
+    // Capturing from inL/inR rather than the raw input also means Freeze
+    // silences the dry side of the Mix blend too, consistently with the
+    // wet side.
+    dryScratchBuffer.copyFrom (0, 0, inL, numSamples);
+    dryScratchBuffer.copyFrom (1, 0, inR, numSamples);
+
     reverb->Process (inL, inR, outL, outR, numSamples);
+
+    // Equal-power crossfade: dryGain and wetGain trace a quarter-circle
+    // against each other rather than a straight line, so the blend's
+    // perceived loudness stays roughly constant across the whole sweep
+    // instead of dipping in the middle the way dryGain = 1 - mix would.
+    // mix = 0 is fully dry, mix = 1 is fully wet -- 100% wet is
+    // CloudShade's default (see createParameterLayout()).
+    const float mix = params.mix->load();
+    const float dryGain = std::cos (mix * juce::MathConstants<float>::halfPi);
+    const float wetGain = std::sin (mix * juce::MathConstants<float>::halfPi);
+
+    const float* dryL = dryScratchBuffer.getReadPointer (0);
+    const float* dryR = dryScratchBuffer.getReadPointer (1);
+    for (int i = 0; i < numSamples; ++i)
+    {
+        outL[i] = dryGain * dryL[i] + wetGain * outL[i];
+        outR[i] = dryGain * dryR[i] + wetGain * outR[i];
+    }
 }
 
 //==============================================================================
@@ -451,6 +506,165 @@ void CloudShadeAudioProcessor::loadFactoryPreset (int index)
             p->setValueNotifyingHost (kv.second);
 
     currentPresetIndex = index;
+
+    // Selecting a factory preset always exits "user preset" display mode
+    // -- see getPresetDisplayText() and getCurrentUserPresetName().
+    apvts.state.setProperty ("userPresetName", "", nullptr);
+}
+
+//==============================================================================
+// ---- User presets -- see the declarations in PluginProcessor.h for what
+// each of these does and why. Ported from the same proven pattern SH
+// Sixty's own user-preset system uses, just under CloudShade's own file
+// extension/folder name, and layered on top of loadFactoryPreset() above
+// (rather than replacing it) since CloudShade, unlike SH Sixty, still
+// ships a small built-in factory library. ----
+juce::File CloudShadeAudioProcessor::getUserPresetsFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+               .getChildFile ("Shani Arshad")
+               .getChildFile ("CloudShade")
+               .getChildFile ("Presets");
+}
+
+juce::StringArray CloudShadeAudioProcessor::getUserPresetNames() const
+{
+    juce::StringArray names;
+    const auto folder = getUserPresetsFolder();
+
+    if (! folder.isDirectory())
+        return names; // nothing saved yet -- not an error, just an empty list
+
+    for (const auto& entry : juce::RangedDirectoryIterator (folder, false, "*.cloudshadepreset"))
+        names.add (entry.getFile().getFileNameWithoutExtension());
+
+    names.sort (true); // case-insensitive alphabetical
+    return names;
+}
+
+bool CloudShadeAudioProcessor::saveCurrentStateAsUserPreset (const juce::String& rawName)
+{
+    auto name = rawName.trim();
+    if (name.isEmpty())
+        return false;
+
+    // Swapped out for underscores rather than rejected outright, so
+    // whatever the user typed still becomes SOME preset -- this also
+    // means the file on disk, this name property, and what
+    // getUserPresetNames() later lists back are always exactly the same
+    // string, with nothing to fall out of sync.
+    static const juce::String illegalFilenameChars = "\\/:*?\"<>|";
+    juce::String sanitisedName;
+    for (auto character : name)
+        sanitisedName << (illegalFilenameChars.containsChar (character) ? juce::juce_wchar ('_') : character);
+    name = sanitisedName;
+
+    auto folder = getUserPresetsFolder();
+    if (! folder.isDirectory() && ! folder.createDirectory())
+        return false;
+
+    // Stamp the name onto a COPY of the state and write that to disk
+    // first -- the live apvts.state (and so getCurrentUserPresetName(),
+    // and whatever the DAW's own session save embeds) is only updated
+    // once the file is actually confirmed written below. Otherwise a
+    // failed write (disk full, permissions, the folder vanishing between
+    // the check above and here) would leave the plugin claiming a name
+    // that was never actually saved to anything.
+    auto stateCopy = apvts.copyState();
+    stateCopy.setProperty ("userPresetName", name, nullptr);
+
+    auto xml = stateCopy.createXml();
+    if (xml == nullptr || ! xml->writeTo (folder.getChildFile (name + ".cloudshadepreset")))
+        return false;
+
+    apvts.state.setProperty ("userPresetName", name, nullptr);
+    currentPresetIndex = -1; // no longer showing any factory preset -- see getPresetDisplayText()
+    return true;
+}
+
+bool CloudShadeAudioProcessor::loadUserPreset (const juce::String& name)
+{
+    auto file = getUserPresetsFolder().getChildFile (name + ".cloudshadepreset");
+    auto xml = juce::XmlDocument::parse (file);
+
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return false; // missing file, or not a valid CloudShade preset -- ignore rather than half-apply it
+
+    apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    apvts.state.setProperty ("userPresetName", name, nullptr);
+    currentPresetIndex = -1;
+    return true;
+}
+
+bool CloudShadeAudioProcessor::importUserPreset (const juce::File& sourceFile)
+{
+    if (! sourceFile.existsAsFile())
+        return false;
+
+    // Validated BEFORE anything is copied into the real presets folder --
+    // an unrelated or corrupt file picked by mistake should just fail
+    // cleanly, rather than leaving a bad file sitting alongside real
+    // presets.
+    auto xml = juce::XmlDocument::parse (sourceFile);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return false;
+
+    auto name = sourceFile.getFileNameWithoutExtension().trim();
+    if (name.isEmpty())
+        return false;
+
+    // Same sanitising saveCurrentStateAsUserPreset uses, so an imported
+    // file's name is always just as safe on disk as a typed one.
+    static const juce::String illegalFilenameChars = "\\/:*?\"<>|";
+    juce::String sanitisedName;
+    for (auto character : name)
+        sanitisedName << (illegalFilenameChars.containsChar (character) ? juce::juce_wchar ('_') : character);
+    name = sanitisedName;
+
+    auto folder = getUserPresetsFolder();
+    if (! folder.isDirectory() && ! folder.createDirectory())
+        return false;
+
+    // Never silently overwrites an existing preset that happens to share
+    // the imported file's name -- appends " 2", " 3", ... until a free
+    // name is found, the same instinct most apps' own file-copy dialogs
+    // have.
+    auto destFile = folder.getChildFile (name + ".cloudshadepreset");
+    int suffix = 2;
+    while (destFile.existsAsFile())
+    {
+        destFile = folder.getChildFile (name + " " + juce::String (suffix) + ".cloudshadepreset");
+        ++suffix;
+    }
+
+    if (! sourceFile.copyFileTo (destFile))
+        return false;
+
+    if (! loadUserPreset (destFile.getFileNameWithoutExtension()))
+        return false;
+
+    // Stamped onto the now-active state so the LCD always shows exactly
+    // the name the file was actually saved under here -- not whatever
+    // "userPresetName" the source file happened to carry internally
+    // (which could be stale or different, e.g. if it had been renamed
+    // since it was first saved elsewhere).
+    apvts.state.setProperty ("userPresetName", destFile.getFileNameWithoutExtension(), nullptr);
+    currentPresetIndex = -1;
+    return true;
+}
+
+juce::String CloudShadeAudioProcessor::getPresetDisplayText() const
+{
+    const auto userName = getCurrentUserPresetName();
+    if (userName.isNotEmpty())
+        return "USER - " + userName.toUpperCase();
+
+    const auto& presets = getFactoryPresets();
+    if (juce::isPositiveAndBelow (currentPresetIndex, presets.size()))
+        return "PRESET " + juce::String (currentPresetIndex + 1).paddedLeft ('0', 2) + " - "
+               + presets[(size_t) currentPresetIndex].name.toUpperCase();
+
+    return "NO PRESET";
 }
 
 //==============================================================================
@@ -467,6 +681,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout CloudShadeAudioProcessor::cr
     auto addBool = [&] (const juce::String& id, const juce::String& name, bool defaultValue)
     {
         params.push_back (std::make_unique<juce::AudioParameterBool> (id, name, defaultValue));
+    };
+
+    // Same as addFloat, but displays its value as a whole-number
+    // percentage (0% .. 100%) wherever a host or this plugin's own UI
+    // shows it, instead of a raw 0..1 knob position -- used only for Mix,
+    // which is explicitly a dry/wet blend rather than an arbitrary knob.
+    // Typing "60" (or "60%") back into a host's automation-lane text
+    // entry works too, via the reverse function below.
+    auto addPercentFloat = [&] (const juce::String& id, const juce::String& name, float defaultValue)
+    {
+        auto attributes = juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; })
+            .withValueFromStringFunction ([] (const juce::String& text) { return text.getFloatValue() / 100.0f; });
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (id, name, unitRange, defaultValue, attributes));
     };
 
     // Defaults throughout match the "Deep Tide" factory preset (see
@@ -511,7 +739,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout CloudShadeAudioProcessor::cr
     addFloat (ParamIDs::crossSeed, "Cross Seed", 0.0f);
 
     // ---- Output ----
-    addFloat (ParamIDs::dryOut,   "Dry Out",   0.871f);
+    // Mix defaults to 100% wet, not the Deep Tide preset's own dry/wet
+    // balance (unlike every other knob's default above) -- a freshly
+    // loaded plugin should be fully wet until the user (or a factory
+    // preset -- see Presets.h) dials in some dry signal deliberately.
+    addPercentFloat (ParamIDs::mix, "Mix", 1.0f);
     addFloat (ParamIDs::earlyOut, "Early Out", 0.45f);
     addFloat (ParamIDs::lateOut,  "Late Out",  0.661f);
 

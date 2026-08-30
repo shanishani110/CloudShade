@@ -101,7 +101,7 @@ namespace ParamIDs
     static const juce::String crossSeed   { "crossSeed" };
 
     // ---- Output ----
-    static const juce::String dryOut   { "dryOut" };
+    static const juce::String mix { "mix" };
     static const juce::String earlyOut { "earlyOut" };
     static const juce::String lateOut  { "lateOut" };
 
@@ -176,6 +176,61 @@ public:
     void loadFactoryPreset (int index);
     int  getCurrentPresetIndex() const noexcept { return currentPresetIndex; }
 
+    // ---- User presets --------------------------------------------
+    // A simple, self-contained "type a name, pick it from a list" user
+    // preset system, layered on TOP of the factory presets above rather
+    // than replacing them (see PluginEditor.cpp's LOAD/SAVE buttons for
+    // the UI side of this) -- every preset is one small XML file, named
+    // after the preset itself, living in getUserPresetsFolder() -- the
+    // standard per-user application-data location every other Shani
+    // Arshad plugin's own settings/data already uses.
+    static juce::File getUserPresetsFolder();
+
+    // Sorted (case-insensitive alphabetical), read straight off disk each
+    // time -- there are only ever a handful of these, so there's no need
+    // to cache the list or watch the folder for changes.
+    juce::StringArray getUserPresetNames() const;
+
+    // Saves the CURRENT parameter state under this name (overwriting any
+    // existing preset with the same name) and makes it the current
+    // preset. Returns false if name is blank after trimming, or if the
+    // preset folder couldn't be created/written to.
+    bool saveCurrentStateAsUserPreset (const juce::String& name);
+
+    // name must be exactly one of getUserPresetNames()'s own return
+    // values (that's the only place a valid name can come from -- see
+    // saveCurrentStateAsUserPreset()'s own filename-sanitising). Returns
+    // false, leaving the current state untouched, if no such preset
+    // exists or its file isn't a valid CloudShade preset.
+    bool loadUserPreset (const juce::String& name);
+
+    // Copies an externally-picked .cloudshadepreset file (see
+    // PluginEditor.cpp's "Import from file..." LOAD menu item, which lets
+    // the user browse anywhere on disk -- Downloads, Desktop, wherever a
+    // preset someone sent them landed -- rather than only picking from
+    // what's already in the standard presets folder) into that standard
+    // folder, then loads it the same way loadUserPreset() does. Named
+    // after sourceFile's own filename (deduped with " 2", " 3", ... if
+    // that name is already taken -- never silently overwrites an
+    // existing preset). Returns false, leaving the current state
+    // untouched, if sourceFile doesn't exist, isn't a valid CloudShade
+    // preset, or the copy fails.
+    bool importUserPreset (const juce::File& sourceFile);
+
+    // Empty when the currently active sound is a factory preset (or
+    // hasn't been explicitly named at all) -- non-empty exactly when the
+    // last thing loaded or saved was a user preset, and holds its name.
+    // Travels inside the APVTS state itself (a plain property, not a real
+    // automatable parameter), so it survives a DAW session save/reload
+    // via getStateInformation()/setStateInformation() with nothing extra
+    // to keep in sync. See getPresetDisplayText().
+    juce::String getCurrentUserPresetName() const { return apvts.state.getProperty ("userPresetName", "").toString(); }
+
+    // What the editor's preset LCD should show right now -- "USER - x"
+    // for a loaded/saved user preset, "PRESET NN - x" for a factory one,
+    // "NO PRESET" if neither applies.
+    juce::String getPresetDisplayText() const;
+
 private:
     //==============================================================================
     double currentSampleRate = 48000.0;
@@ -231,7 +286,7 @@ private:
         std::atomic<float>* lowpass = nullptr;
         std::atomic<float>* crossSeed = nullptr;
 
-        std::atomic<float>* dryOut = nullptr;
+        std::atomic<float>* mix = nullptr;
         std::atomic<float>* earlyOut = nullptr;
         std::atomic<float>* lateOut = nullptr;
 
@@ -307,6 +362,13 @@ private:
     // Fed to the engine in place of real input while Freeze is on -- see
     // the FREEZE section of the big comment at the top of this file.
     juce::AudioBuffer<float> silenceBuffer;
+
+    // Captured from whatever's actually fed into the engine each block
+    // (real input, or silence during Freeze -- see processBlock()) just
+    // before reverb->Process() overwrites the buffer it's stored in, so
+    // the Mix knob's dry/wet crossfade has an unspoiled copy of the dry
+    // side to blend back in afterwards.
+    juce::AudioBuffer<float> dryScratchBuffer;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CloudShadeAudioProcessor)
 };

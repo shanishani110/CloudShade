@@ -59,6 +59,26 @@ private:
     void aboutButtonClicked();
     void setNormalControlsVisible (bool visible);
 
+    // ---- LOAD/SAVE (user presets -- see PluginProcessor.h's
+    // getUserPresetsFolder() and friends) ----
+    // Opens a small AlertWindow with a text field asking for a name, and
+    // saves the current sound under it on confirmation. enterModalState()
+    // doesn't block, which is why the dialog is kept as a member
+    // (savePresetDialog below) rather than a purely local variable -- it
+    // has to stay alive until its own callback runs.
+    void showSavePresetDialog();
+
+    // Builds and shows a PopupMenu of the factory presets, an "Import
+    // from file..." item, and every CloudShadeAudioProcessor::
+    // getUserPresetNames() entry -- picking one loads it and refreshes
+    // the LCD.
+    void showLoadPresetMenu();
+
+    // Lets the user browse anywhere on disk for a .cloudshadepreset file
+    // (not just what's already in the standard presets folder), copies
+    // it in via processorRef.importUserPreset(), and refreshes the LCD.
+    void importPresetFromFile();
+
     CloudShadeAudioProcessor& processorRef;
 
     // Declared before any component that points at it, so it's destroyed
@@ -83,7 +103,22 @@ private:
 
     // ---- Preset display ----
     juce::TextButton prevPresetButton, nextPresetButton;
+    juce::TextButton loadPresetButton { "LOAD" }, savePresetButton { "SAVE" };
     juce::Label presetLcdLabel;
+
+    // Kept alive here rather than as a local in showSavePresetDialog() --
+    // AlertWindow::enterModalState() returns immediately rather than
+    // blocking, so a local juce::AlertWindow would otherwise go out of
+    // scope (and be destroyed) before the user ever gets to answer it.
+    // deleteWhenDismissed is left false in showSavePresetDialog() itself,
+    // so JUCE doesn't delete this out from under its own callback --
+    // the callback resets it manually once it's done reading the typed
+    // name back out.
+    std::unique_ptr<juce::AlertWindow> savePresetDialog;
+
+    // Kept alive the same way and for the same reason as savePresetDialog
+    // above -- FileChooser::launchAsync() is likewise non-blocking.
+    std::unique_ptr<juce::FileChooser> presetImportChooser;
 
     // ---- Row 1: Input ----
     juce::Label inputTitle;
@@ -99,8 +134,16 @@ private:
 
     // ---- Row 1: Output ----
     juce::Label outputTitle;
-    juce::Slider dryOutSlider, earlyOutSlider, lateOutSlider;
-    juce::Label dryOutLabel, earlyOutLabel, lateOutLabel;
+    juce::Slider mixSlider, earlyOutSlider, lateOutSlider;
+    juce::Label mixLabel, earlyOutLabel, lateOutLabel;
+
+    // Persistent "NN%" readout above the Mix fader -- unlike the other
+    // faders (which only show their value in the drag popup), Mix always
+    // shows its current percentage so you can read the dry/wet balance
+    // at a glance. Kept in sync with the slider (both user drags AND
+    // host automation/preset loads) via mixSlider.onValueChange -- see
+    // the constructor.
+    juce::Label mixValueLabel;
 
     // ---- Row 2: Diffusion Network ----
     juce::Label diffusionTitle;
@@ -133,7 +176,7 @@ private:
                                        lineCountAttachment, lineSizeAttachment, lineDecayAttachment,
                                        modAmountAttachment, modRateAttachment,
                                        lowShelfAttachment, highShelfAttachment, lowpassAttachment, crossSeedAttachment,
-                                       dryOutAttachment, earlyOutAttachment, lateOutAttachment;
+                                       mixAttachment, earlyOutAttachment, lateOutAttachment;
     std::unique_ptr<ButtonAttachment> prePostAttachment, freezeAttachment, bypassAttachment;
 
     // ---- ABOUT screen -- see AboutView.h. Same "flip the whole UI"

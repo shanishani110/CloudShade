@@ -74,7 +74,7 @@ inline const std::vector<FactoryPreset>& getFactoryPresets()
                 { ParamIDs::lowpass,    0.976f },
                 { ParamIDs::crossSeed,  0.0f   },
 
-                { ParamIDs::dryOut,   0.871f },
+                { ParamIDs::mix,   0.871f },
                 { ParamIDs::earlyOut, 0.45f  },
                 { ParamIDs::lateOut,  0.661f },
 
@@ -121,7 +121,7 @@ inline const std::vector<FactoryPreset>& getFactoryPresets()
                 { ParamIDs::lowpass,    0.85f },
                 { ParamIDs::crossSeed,  0.4f  },
 
-                { ParamIDs::dryOut,   0.75f },
+                { ParamIDs::mix,   0.75f },
                 { ParamIDs::earlyOut, 0.6f  },
                 { ParamIDs::lateOut,  0.55f },
 
