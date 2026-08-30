@@ -1,0 +1,256 @@
+/*
+    PluginProcessor.h
+    ------------------
+    CloudShade's engine room. The reverb itself is Ghost Note Audio's
+    CloudSeedCore engine (MIT licensed, vendored under
+    Source/cloudseed-core/ -- see the LICENSE.txt in that folder), driven
+    through its ReverbController class. This file's job is everything
+    around that: turning CloudShade's curated, blueprint-approved knob set
+    into the engine's underlying parameters, plus the things the engine
+    doesn't have built in at all -- Freeze, Bypass, and Reseed.
+
+    HOW THE PARAMETER SET MAPS ONTO THE ENGINE
+    -------------------------------------------
+    CloudSeedCore itself exposes 45 raw parameters (see cloudseed-core/
+    Parameters.h). CloudShade's approved UI blueprint deliberately shows
+    fewer knobs than that -- 25 knobs, one Pre/Post switch, and the X/Y
+    morph pad -- grouped the way a musician thinks about a reverb, not the
+    way the engine's parameter table is laid out. Three kinds of knobs
+    below:
+
+      - MOST knobs map straight onto one native engine parameter
+        (inputMixParam -> Parameter::InputMix, etc).
+      - A few "combo" knobs stand in for a pair the blueprint condensed
+        into one control (earlyModParam -> EarlyDiffuseModAmount only;
+        EarlyDiffuseModRate and EarlyDiffuseDelay are held fixed at good
+        preset-derived values below instead of getting their own knobs).
+      - Several engine parameters are pure on/off "Enabled" flags with no
+        equivalent in the blueprint at all (LowCutEnabled, TapEnabled,
+        EqLowShelfEnabled, etc). Those are simply always left on --
+        turning a knob to its "no effect" extreme does the same job a
+        separate Enabled switch would have.
+
+    MORPH PAD: not a native engine control at all. It's a RELATIVE offset
+    layered on top of two pairs of existing knobs, not a replacement for
+    them -- so the individual knobs still work normally when the pad sits
+    at its center (0.5, 0.5), and dragging the pad sweeps around wherever
+    those knobs are currently set rather than fighting them. See
+    computeMorphedParams() in the .cpp for the exact math.
+
+    FREEZE: CloudSeedCore has no freeze parameter, so this fakes the same
+    "grab the tail and hold it" effect Shaverb's Freeze uses: while frozen,
+    silence is fed into the engine (no new material comes in) and the
+    tank's decay and diffuser feedback are pushed to their maximum via
+    SetParameter, so whatever's already circulating keeps circulating
+    instead of decaying. CloudSeedCore's decay parameter tops out at 60
+    seconds -- a very long hold, not a literally infinite one, same
+    honest caveat Shaverb's own Freeze comment makes.
+*/
+
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
+
+// Ghost Note Audio's CloudSeedCore reverb engine (MIT licensed, vendored
+// -- see cloudseed-core/LICENSE.txt).
+#include "cloudseed-core/DSP/ReverbController.h"
+
+//==============================================================================
+// Every parameter's internal ID lives here, in one place, so the processor,
+// the editor, and presets all refer to the exact same spelling.
+//==============================================================================
+namespace ParamIDs
+{
+    // ---- Input ----
+    static const juce::String inputMix   { "inputMix" };
+    static const juce::String lowCut     { "lowCut" };
+    static const juce::String highCut    { "highCut" };
+
+    // ---- Early Reflections ----
+    static const juce::String tapCount     { "tapCount" };
+    static const juce::String tapDecay     { "tapDecay" };
+    static const juce::String tapPredelay  { "tapPredelay" };
+    static const juce::String tapLength    { "tapLength" };
+
+    // ---- Morph Pad (custom macro, not a native engine parameter -- see
+    // the big comment at the top of this file) ----
+    static const juce::String morphX { "morphX" };
+    static const juce::String morphY { "morphY" };
+
+    // ---- Diffusion Network ----
+    static const juce::String earlyCount     { "earlyDiffuseCount" };
+    static const juce::String earlyFeedback  { "earlyDiffuseFeedback" };
+    static const juce::String earlyMod       { "earlyDiffuseMod" };
+    static const juce::String lateCount      { "lateDiffuseCount" };
+    static const juce::String lateFeedback   { "lateDiffuseFeedback" };
+    static const juce::String lateMod        { "lateDiffuseMod" };
+
+    // ---- Reverb Tank ----
+    static const juce::String lineCount   { "lineCount" };
+    static const juce::String lineSize    { "lineSize" };
+    static const juce::String lineDecay   { "lineDecay" };
+    static const juce::String modAmount   { "lineModAmount" };
+    static const juce::String modRate     { "lineModRate" };
+    static const juce::String prePost     { "prePost" };   // off = Pre, on = Post
+
+    // ---- Tone / EQ ----
+    static const juce::String lowShelf    { "lowShelfGain" };
+    static const juce::String highShelf   { "highShelfGain" };
+    static const juce::String lowpass     { "lowpassCutoff" };
+    static const juce::String crossSeed   { "crossSeed" };
+
+    // ---- Output ----
+    static const juce::String dryOut   { "dryOut" };
+    static const juce::String earlyOut { "earlyOut" };
+    static const juce::String lateOut  { "lateOut" };
+
+    // ---- Performance ----
+    static const juce::String freeze { "freeze" };
+    static const juce::String bypass { "bypass" };
+    // Reseed isn't a knob with a value worth automating -- it's a one-shot
+    // "roll new dice" action (see PluginProcessor::reseedTexture()). The
+    // four seed values it randomises ARE stored as parameters below, so
+    // whatever texture you land on is saved and recalled with the session
+    // -- they're just never shown as knobs in the editor.
+    static const juce::String seedTap           { "seedTap" };
+    static const juce::String seedDiffusion     { "seedDiffusion" };
+    static const juce::String seedDelay         { "seedDelay" };
+    static const juce::String seedPostDiffusion { "seedPostDiffusion" };
+}
+
+//==============================================================================
+class CloudShadeAudioProcessor  : public juce::AudioProcessor
+{
+public:
+    CloudShadeAudioProcessor();
+    ~CloudShadeAudioProcessor() override;
+
+    //==============================================================================
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+
+   #ifndef JucePlugin_PreferredChannelConfigurations
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+   #endif
+
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    //==============================================================================
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override;
+
+    //==============================================================================
+    const juce::String getName() const override;
+
+    bool acceptsMidi() const override;
+    bool producesMidi() const override;
+    bool isMidiEffect() const override;
+    double getTailLengthSeconds() const override;
+
+    //==============================================================================
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
+    void changeProgramName (int index, const juce::String& newName) override;
+
+    //==============================================================================
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    //==============================================================================
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    juce::AudioProcessorValueTreeState apvts;
+
+    // Rolls the four hidden seed parameters to new random values, so the
+    // texture of the diffusion/tank changes without touching any of the
+    // knobs you've already dialled in. Called directly from the editor's
+    // Reseed button.
+    void reseedTexture();
+
+    // Applies one of the built-in factory presets (see Presets.h) --
+    // updates every parameter via setValueNotifyingHost() so the editor's
+    // knobs, and any host automation lane watching them, all catch up.
+    void loadFactoryPreset (int index);
+    int  getCurrentPresetIndex() const noexcept { return currentPresetIndex; }
+
+private:
+    //==============================================================================
+    double currentSampleRate = 48000.0;
+    int currentPresetIndex = 0;
+
+    std::unique_ptr<Cloudseed::ReverbController> reverb;
+
+    // Cached raw pointers to every parameter, fetched once in the
+    // constructor -- reading these every block with apvts.getRawParameterValue()
+    // each time would work too, but this is the same pattern the rest of
+    // the plugin family uses, and it keeps processBlock() free of string
+    // lookups.
+    struct ParamPointers
+    {
+        std::atomic<float>* inputMix = nullptr;
+        std::atomic<float>* lowCut = nullptr;
+        std::atomic<float>* highCut = nullptr;
+
+        std::atomic<float>* tapCount = nullptr;
+        std::atomic<float>* tapDecay = nullptr;
+        std::atomic<float>* tapPredelay = nullptr;
+        std::atomic<float>* tapLength = nullptr;
+
+        std::atomic<float>* morphX = nullptr;
+        std::atomic<float>* morphY = nullptr;
+
+        std::atomic<float>* earlyCount = nullptr;
+        std::atomic<float>* earlyFeedback = nullptr;
+        std::atomic<float>* earlyMod = nullptr;
+        std::atomic<float>* lateCount = nullptr;
+        std::atomic<float>* lateFeedback = nullptr;
+        std::atomic<float>* lateMod = nullptr;
+
+        std::atomic<float>* lineCount = nullptr;
+        std::atomic<float>* lineSize = nullptr;
+        std::atomic<float>* lineDecay = nullptr;
+        std::atomic<float>* modAmount = nullptr;
+        std::atomic<float>* modRate = nullptr;
+        std::atomic<float>* prePost = nullptr;
+
+        std::atomic<float>* lowShelf = nullptr;
+        std::atomic<float>* highShelf = nullptr;
+        std::atomic<float>* lowpass = nullptr;
+        std::atomic<float>* crossSeed = nullptr;
+
+        std::atomic<float>* dryOut = nullptr;
+        std::atomic<float>* earlyOut = nullptr;
+        std::atomic<float>* lateOut = nullptr;
+
+        std::atomic<float>* freeze = nullptr;
+        std::atomic<float>* bypass = nullptr;
+
+        std::atomic<float>* seedTap = nullptr;
+        std::atomic<float>* seedDiffusion = nullptr;
+        std::atomic<float>* seedDelay = nullptr;
+        std::atomic<float>* seedPostDiffusion = nullptr;
+    } params;
+
+    // Pushes every current parameter value into the engine via
+    // reverb->SetParameter(). Called once per block from processBlock();
+    // CloudSeedCore's SetParameter() is cheap enough (it just stores the
+    // value and recomputes a handful of derived numbers) that recomputing
+    // all 45 every block is simpler and safer than trying to track which
+    // ones actually changed.
+    void pushAllParametersToEngine (bool frozen);
+
+    // How far the morph pad's X and Y axes are allowed to push the knobs
+    // they ride on top of, in each direction -- e.g. 0.35 means a knob
+    // sitting at 0.6 can be pushed as low as 0.25 or as high as 0.95 by
+    // fully dragging the pad to one edge on that axis.
+    static constexpr float morphOffsetRange = 0.35f;
+
+    // Fed to the engine in place of real input while Freeze is on -- see
+    // the FREEZE section of the big comment at the top of this file.
+    juce::AudioBuffer<float> silenceBuffer;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CloudShadeAudioProcessor)
+};

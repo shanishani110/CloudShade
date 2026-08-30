@@ -1,0 +1,434 @@
+/*
+    PluginProcessor.cpp
+    --------------------
+    See the big comment at the top of PluginProcessor.h for how CloudShade's
+    knob set maps onto Ghost Note Audio's CloudSeedCore engine, how the
+    Morph Pad's relative-offset macro works, and how Freeze fakes an
+    infinite hold on an engine that has no freeze feature of its own.
+*/
+
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "Presets.h"
+
+using Cloudseed::Parameter;
+
+//==============================================================================
+namespace
+{
+    // How far (in the 0..1 normalised range every CloudSeed knob lives in)
+    // the morph pad's X and Y axes push the pair of knobs riding on top of
+    // them, relative to wherever those knobs are currently set. See the
+    // big comment in PluginProcessor.h.
+    float applyMorphOffset (float baseValue, float morphKnob, float range)
+    {
+        const float offset = (morphKnob - 0.5f) * 2.0f * range;
+        return juce::jlimit (0.0f, 1.0f, baseValue + offset);
+    }
+}
+
+//==============================================================================
+CloudShadeAudioProcessor::CloudShadeAudioProcessor()
+    : AudioProcessor (BusesProperties()
+                        .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "Parameters", createParameterLayout())
+{
+    // CloudSeedCore's ReverbController wants a samplerate at construction
+    // time; 48000 is just a safe starting guess -- prepareToPlay() below
+    // calls SetSamplerate() with the host's real rate before any audio
+    // actually flows.
+    reverb = std::make_unique<Cloudseed::ReverbController> (48000);
+
+    params.inputMix = apvts.getRawParameterValue (ParamIDs::inputMix);
+    params.lowCut    = apvts.getRawParameterValue (ParamIDs::lowCut);
+    params.highCut   = apvts.getRawParameterValue (ParamIDs::highCut);
+
+    params.tapCount    = apvts.getRawParameterValue (ParamIDs::tapCount);
+    params.tapDecay    = apvts.getRawParameterValue (ParamIDs::tapDecay);
+    params.tapPredelay = apvts.getRawParameterValue (ParamIDs::tapPredelay);
+    params.tapLength   = apvts.getRawParameterValue (ParamIDs::tapLength);
+
+    params.morphX = apvts.getRawParameterValue (ParamIDs::morphX);
+    params.morphY = apvts.getRawParameterValue (ParamIDs::morphY);
+
+    params.earlyCount    = apvts.getRawParameterValue (ParamIDs::earlyCount);
+    params.earlyFeedback = apvts.getRawParameterValue (ParamIDs::earlyFeedback);
+    params.earlyMod      = apvts.getRawParameterValue (ParamIDs::earlyMod);
+    params.lateCount     = apvts.getRawParameterValue (ParamIDs::lateCount);
+    params.lateFeedback  = apvts.getRawParameterValue (ParamIDs::lateFeedback);
+    params.lateMod       = apvts.getRawParameterValue (ParamIDs::lateMod);
+
+    params.lineCount  = apvts.getRawParameterValue (ParamIDs::lineCount);
+    params.lineSize   = apvts.getRawParameterValue (ParamIDs::lineSize);
+    params.lineDecay  = apvts.getRawParameterValue (ParamIDs::lineDecay);
+    params.modAmount  = apvts.getRawParameterValue (ParamIDs::modAmount);
+    params.modRate    = apvts.getRawParameterValue (ParamIDs::modRate);
+    params.prePost    = apvts.getRawParameterValue (ParamIDs::prePost);
+
+    params.lowShelf   = apvts.getRawParameterValue (ParamIDs::lowShelf);
+    params.highShelf  = apvts.getRawParameterValue (ParamIDs::highShelf);
+    params.lowpass    = apvts.getRawParameterValue (ParamIDs::lowpass);
+    params.crossSeed  = apvts.getRawParameterValue (ParamIDs::crossSeed);
+
+    params.dryOut   = apvts.getRawParameterValue (ParamIDs::dryOut);
+    params.earlyOut = apvts.getRawParameterValue (ParamIDs::earlyOut);
+    params.lateOut  = apvts.getRawParameterValue (ParamIDs::lateOut);
+
+    params.freeze = apvts.getRawParameterValue (ParamIDs::freeze);
+    params.bypass = apvts.getRawParameterValue (ParamIDs::bypass);
+
+    params.seedTap           = apvts.getRawParameterValue (ParamIDs::seedTap);
+    params.seedDiffusion     = apvts.getRawParameterValue (ParamIDs::seedDiffusion);
+    params.seedDelay         = apvts.getRawParameterValue (ParamIDs::seedDelay);
+    params.seedPostDiffusion = apvts.getRawParameterValue (ParamIDs::seedPostDiffusion);
+}
+
+CloudShadeAudioProcessor::~CloudShadeAudioProcessor() = default;
+
+//==============================================================================
+void CloudShadeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    currentSampleRate = sampleRate;
+
+    reverb->SetSamplerate ((int) sampleRate);
+    reverb->ClearBuffers();
+
+    // Silent stand-in input fed to the engine while Freeze is on, so new
+    // material stops arriving but the engine keeps running (and its
+    // existing tail keeps circulating). See pushAllParametersToEngine()
+    // and processBlock() below.
+    silenceBuffer.setSize (1, samplesPerBlock);
+    silenceBuffer.clear();
+}
+
+void CloudShadeAudioProcessor::releaseResources()
+{
+    reverb->ClearBuffers();
+}
+
+#ifndef JucePlugin_PreferredChannelConfigurations
+bool CloudShadeAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    // Stereo in, stereo out -- CloudShade doesn't support mono or
+    // surround configurations.
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+
+    if (layouts.getMainInputChannelSet() != juce::AudioChannelSet::stereo()
+        && layouts.getMainInputChannelSet() != juce::AudioChannelSet::mono())
+        return false;
+
+    return true;
+}
+#endif
+
+//==============================================================================
+void CloudShadeAudioProcessor::pushAllParametersToEngine (bool frozen)
+{
+    // ---- Always-on flags the blueprint doesn't expose as switches --
+    // every one of CloudSeedCore's 45 parameters has to be set to
+    // something, and these are the ones with no knob of their own. ----
+    reverb->SetParameter (Parameter::Interpolation, 1.0);       // best-quality interpolation, always
+    reverb->SetParameter (Parameter::LowCutEnabled, 1.0);
+    reverb->SetParameter (Parameter::HighCutEnabled, 1.0);
+    reverb->SetParameter (Parameter::TapEnabled, 1.0);
+    reverb->SetParameter (Parameter::EarlyDiffuseEnabled, 1.0);
+    reverb->SetParameter (Parameter::LateDiffuseEnabled, 1.0);
+    reverb->SetParameter (Parameter::EqLowShelfEnabled, 1.0);
+    reverb->SetParameter (Parameter::EqHighShelfEnabled, 1.0);
+    reverb->SetParameter (Parameter::EqLowpassEnabled, 1.0);
+
+    // ---- Fixed sub-parameters the blueprint condenses into a single
+    // "Mod" knob per row (see the Diffusion Network zone in the
+    // blueprint's legend) -- the Mod Rate and Delay half of each pair
+    // stay at these preset-derived values rather than getting their own
+    // controls. ----
+    reverb->SetParameter (Parameter::EarlyDiffuseDelay, 0.31);
+    reverb->SetParameter (Parameter::EarlyDiffuseModRate, 0.25);
+    reverb->SetParameter (Parameter::LateDiffuseDelay, 0.24);
+    reverb->SetParameter (Parameter::LateDiffuseModRate, 0.17);
+
+    // ---- Fixed EQ frequencies -- the blueprint's "Low Shelf"/"High
+    // Shelf" knobs each control that band's gain; the frequency each
+    // shelf sits at stays fixed here. ----
+    reverb->SetParameter (Parameter::EqLowFreq, 0.39);
+    reverb->SetParameter (Parameter::EqHighFreq, 0.51);
+
+    // ---- Input ----
+    reverb->SetParameter (Parameter::InputMix, params.inputMix->load());
+    reverb->SetParameter (Parameter::LowCut,   params.lowCut->load());
+    reverb->SetParameter (Parameter::HighCut,  params.highCut->load());
+
+    // ---- Early Reflections ----
+    reverb->SetParameter (Parameter::TapCount,    params.tapCount->load());
+    reverb->SetParameter (Parameter::TapDecay,    params.tapDecay->load());
+    reverb->SetParameter (Parameter::TapPredelay, params.tapPredelay->load());
+    reverb->SetParameter (Parameter::TapLength,   params.tapLength->load());
+
+    // ---- Diffusion Network ----
+    reverb->SetParameter (Parameter::EarlyDiffuseCount,     params.earlyCount->load());
+    reverb->SetParameter (Parameter::EarlyDiffuseModAmount, params.earlyMod->load());
+    // Freeze pushes both diffuser feedbacks to lossless (1.0) as well as
+    // the tank's decay below, so whatever's already diffusing keeps
+    // circulating instead of dying away.
+    reverb->SetParameter (Parameter::EarlyDiffuseFeedback,
+                           frozen ? 1.0 : params.earlyFeedback->load());
+    reverb->SetParameter (Parameter::LateDiffuseModAmount, params.lateMod->load());
+    reverb->SetParameter (Parameter::LateDiffuseFeedback,
+                           frozen ? 1.0 : params.lateFeedback->load());
+
+    // ---- Reverb Tank + Morph Pad ----
+    // The morph pad is a relative offset layered on top of these four
+    // base knob values, not a separate parameter of its own -- see
+    // applyMorphOffset() above and the big comment in PluginProcessor.h.
+    const float morphX = params.morphX->load();
+    const float morphY = params.morphY->load();
+
+    reverb->SetParameter (Parameter::LateLineCount,
+                           applyMorphOffset (params.lineCount->load(), morphX, morphOffsetRange));
+    reverb->SetParameter (Parameter::LateLineSize,
+                           applyMorphOffset (params.lineSize->load(), morphX, morphOffsetRange));
+    reverb->SetParameter (Parameter::LateDiffuseCount,
+                           applyMorphOffset (params.lateCount->load(), morphY, morphOffsetRange));
+    reverb->SetParameter (Parameter::LateLineModAmount,
+                           applyMorphOffset (params.modAmount->load(), morphY, morphOffsetRange));
+
+    reverb->SetParameter (Parameter::LateLineDecay, frozen ? 1.0 : params.lineDecay->load());
+    reverb->SetParameter (Parameter::LateLineModRate, params.modRate->load());
+    reverb->SetParameter (Parameter::LateMode, params.prePost->load());
+
+    // ---- Tone / EQ ----
+    reverb->SetParameter (Parameter::EqCutoff,   params.lowpass->load());
+    reverb->SetParameter (Parameter::EqLowGain,  params.lowShelf->load());
+    reverb->SetParameter (Parameter::EqHighGain, params.highShelf->load());
+    reverb->SetParameter (Parameter::EqCrossSeed, params.crossSeed->load());
+
+    // ---- Output ----
+    reverb->SetParameter (Parameter::DryOut,   params.dryOut->load());
+    reverb->SetParameter (Parameter::EarlyOut, params.earlyOut->load());
+    reverb->SetParameter (Parameter::LateOut,  params.lateOut->load());
+
+    // ---- Texture seeds (rolled by the Reseed button, see reseedTexture()) ----
+    reverb->SetParameter (Parameter::SeedTap,           params.seedTap->load());
+    reverb->SetParameter (Parameter::SeedDiffusion,     params.seedDiffusion->load());
+    reverb->SetParameter (Parameter::SeedDelay,         params.seedDelay->load());
+    reverb->SetParameter (Parameter::SeedPostDiffusion, params.seedPostDiffusion->load());
+}
+
+//==============================================================================
+void CloudShadeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int numSamples = buffer.getNumSamples();
+
+    // Clear any output channels beyond what we actually feed -- standard
+    // JUCE housekeeping for hosts that hand over more channels than the
+    // bus layout asked for.
+    for (auto ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
+        buffer.clear (ch, 0, numSamples);
+
+    const bool bypassed = params.bypass->load() > 0.5f;
+    if (bypassed)
+        return; // buffer already holds the untouched input -- true passthrough
+
+    const bool frozen = params.freeze->load() > 0.5f;
+    pushAllParametersToEngine (frozen);
+
+    const int numInputChannels = getTotalNumInputChannels();
+
+    // Mono-in hosts get their one channel duplicated into both sides
+    // going into the engine, same as feeding a mono source into any
+    // stereo effect.
+    float* inL = numInputChannels >= 1 ? buffer.getWritePointer (0) : silenceBuffer.getWritePointer (0);
+    float* inR = numInputChannels >= 2 ? buffer.getWritePointer (1) : inL;
+
+    float* outL = buffer.getWritePointer (0);
+    float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : outL;
+
+    if (frozen)
+    {
+        // Feed silence instead of the real input -- the engine's own
+        // internal feedback state (already maxed-out above) keeps
+        // whatever's already circulating going, without new material
+        // being mixed in on top of it. ReverbController::Process() reads
+        // all of its input before writing any output within each
+        // internal chunk, so it's safe for inL/inR and outL/outR to be
+        // different buffers here even though they normally alias the
+        // same one.
+        inL = silenceBuffer.getWritePointer (0);
+        inR = silenceBuffer.getWritePointer (0);
+    }
+
+    reverb->Process (inL, inR, outL, outR, numSamples);
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* CloudShadeAudioProcessor::createEditor()
+{
+    return new CloudShadeAudioProcessorEditor (*this);
+}
+
+bool CloudShadeAudioProcessor::hasEditor() const { return true; }
+
+//==============================================================================
+const juce::String CloudShadeAudioProcessor::getName() const { return JucePlugin_Name; }
+
+bool CloudShadeAudioProcessor::acceptsMidi() const { return false; }
+bool CloudShadeAudioProcessor::producesMidi() const { return false; }
+bool CloudShadeAudioProcessor::isMidiEffect() const { return false; }
+
+double CloudShadeAudioProcessor::getTailLengthSeconds() const
+{
+    // CloudSeedCore's decay parameter tops out at 60 seconds (see the big
+    // comment in PluginProcessor.h) -- report that as the worst case so
+    // hosts don't cut the tail off early.
+    return 60.0;
+}
+
+//==============================================================================
+int CloudShadeAudioProcessor::getNumPrograms() { return (int) getFactoryPresets().size(); }
+int CloudShadeAudioProcessor::getCurrentProgram() { return currentPresetIndex; }
+void CloudShadeAudioProcessor::setCurrentProgram (int index) { loadFactoryPreset (index); }
+
+const juce::String CloudShadeAudioProcessor::getProgramName (int index)
+{
+    const auto& presets = getFactoryPresets();
+    if (juce::isPositiveAndBelow (index, presets.size()))
+        return presets[(size_t) index].name;
+    return {};
+}
+
+void CloudShadeAudioProcessor::changeProgramName (int, const juce::String&) {}
+
+//==============================================================================
+void CloudShadeAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    state.setProperty ("currentPresetIndex", currentPresetIndex, nullptr);
+    std::unique_ptr<juce::XmlElement> xml (state.createXml());
+    copyXmlToBinary (*xml, destData);
+}
+
+void CloudShadeAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return;
+
+    auto newState = juce::ValueTree::fromXml (*xml);
+    currentPresetIndex = newState.getProperty ("currentPresetIndex", 0);
+    apvts.replaceState (newState);
+}
+
+//==============================================================================
+void CloudShadeAudioProcessor::reseedTexture()
+{
+    juce::Random rng (juce::Time::currentTimeMillis());
+
+    auto roll = [&] (const juce::String& paramID)
+    {
+        if (auto* p = apvts.getParameter (paramID))
+            p->setValueNotifyingHost (rng.nextFloat());
+    };
+
+    roll (ParamIDs::seedTap);
+    roll (ParamIDs::seedDiffusion);
+    roll (ParamIDs::seedDelay);
+    roll (ParamIDs::seedPostDiffusion);
+}
+
+void CloudShadeAudioProcessor::loadFactoryPreset (int index)
+{
+    const auto& presets = getFactoryPresets();
+    if (! juce::isPositiveAndBelow (index, presets.size()))
+        return;
+
+    for (auto& kv : presets[(size_t) index].values)
+        if (auto* p = apvts.getParameter (kv.first))
+            p->setValueNotifyingHost (kv.second);
+
+    currentPresetIndex = index;
+}
+
+//==============================================================================
+juce::AudioProcessorValueTreeState::ParameterLayout CloudShadeAudioProcessor::createParameterLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+    const juce::NormalisableRange<float> unitRange (0.0f, 1.0f);
+
+    auto addFloat = [&] (const juce::String& id, const juce::String& name, float defaultValue)
+    {
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (id, name, unitRange, defaultValue));
+    };
+
+    auto addBool = [&] (const juce::String& id, const juce::String& name, bool defaultValue)
+    {
+        params.push_back (std::make_unique<juce::AudioParameterBool> (id, name, defaultValue));
+    };
+
+    // Defaults throughout match the "Deep Tide" factory preset (see
+    // Presets.h) so a freshly-loaded plugin already sounds like something,
+    // not silence.
+
+    // ---- Input ----
+    addFloat (ParamIDs::inputMix, "Input Mix", 0.235f);
+    addFloat (ParamIDs::lowCut,   "Low Cut",   0.64f);
+    addFloat (ParamIDs::highCut,  "High Cut",  0.29f);
+
+    // ---- Early Reflections ----
+    addFloat (ParamIDs::tapCount,    "Tap Count",    0.196f);
+    addFloat (ParamIDs::tapDecay,    "Tap Decay",    1.0f);
+    addFloat (ParamIDs::tapPredelay, "Tap Predelay", 0.0f);
+    addFloat (ParamIDs::tapLength,   "Tap Length",   0.987f);
+
+    // ---- Morph Pad -- 0.5/0.5 is dead centre: no offset applied ----
+    addFloat (ParamIDs::morphX, "Morph X (Space / Size)",     0.5f);
+    addFloat (ParamIDs::morphY, "Morph Y (Texture / Diffuse)", 0.5f);
+
+    // ---- Diffusion Network ----
+    addFloat (ParamIDs::earlyCount,    "Early Diffuse Count",    0.296f);
+    addFloat (ParamIDs::earlyFeedback, "Early Diffuse Feedback", 0.771f);
+    addFloat (ParamIDs::earlyMod,      "Early Diffuse Mod",      0.144f);
+    addFloat (ParamIDs::lateCount,     "Late Diffuse Count",     0.488f);
+    addFloat (ParamIDs::lateFeedback,  "Late Diffuse Feedback",  0.851f);
+    addFloat (ParamIDs::lateMod,       "Late Diffuse Mod",       0.147f);
+
+    // ---- Reverb Tank ----
+    addFloat (ParamIDs::lineCount,  "Line Count",      1.0f);
+    addFloat (ParamIDs::lineSize,   "Line Size",       0.469f);
+    addFloat (ParamIDs::lineDecay,  "Line Decay",      0.635f);
+    addFloat (ParamIDs::modAmount,  "Tank Mod Amount", 0.272f);
+    addFloat (ParamIDs::modRate,    "Tank Mod Rate",   0.229f);
+    addBool  (ParamIDs::prePost,    "Diffusion Post",  true); // matches Deep Tide (LateMode = 1 = Post)
+
+    // ---- Tone / EQ ----
+    addFloat (ParamIDs::lowShelf,  "Low Shelf",  0.556f);
+    addFloat (ParamIDs::highShelf, "High Shelf", 0.768f);
+    addFloat (ParamIDs::lowpass,   "Lowpass",    0.976f);
+    addFloat (ParamIDs::crossSeed, "Cross Seed", 0.0f);
+
+    // ---- Output ----
+    addFloat (ParamIDs::dryOut,   "Dry Out",   0.871f);
+    addFloat (ParamIDs::earlyOut, "Early Out", 0.45f);
+    addFloat (ParamIDs::lateOut,  "Late Out",  0.661f);
+
+    // ---- Performance ----
+    addBool (ParamIDs::freeze, "Freeze", false);
+    addBool (ParamIDs::bypass, "Bypass", false);
+
+    // ---- Hidden texture seeds -- not shown as knobs; see reseedTexture() ----
+    addFloat (ParamIDs::seedTap,           "Seed: Tap",            0.334f);
+    addFloat (ParamIDs::seedDiffusion,     "Seed: Diffusion",      0.185f);
+    addFloat (ParamIDs::seedDelay,         "Seed: Delay",          0.218f);
+    addFloat (ParamIDs::seedPostDiffusion, "Seed: Post-Diffusion", 0.365f);
+
+    return { params.begin(), params.end() };
+}
+
+//==============================================================================
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new CloudShadeAudioProcessor();
+}
