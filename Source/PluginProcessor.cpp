@@ -102,6 +102,35 @@ void CloudShadeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
 {
     currentSampleRate = sampleRate;
 
+    // Silent stand-in input fed to the engine while Freeze is on -- see
+    // pushLiveParametersToEngine() and processBlock() below. Cheap either
+    // way (setSize() is already a no-op if the size hasn't changed), so
+    // this always runs, even on the early-out below.
+    silenceBuffer.setSize (1, samplesPerBlock);
+    silenceBuffer.clear();
+
+    // Some hosts call prepareToPlay() again with the EXACT same sample
+    // rate and block size it already had -- Cubase does this as a side
+    // effect of some of its own internal track reconfiguration (e.g.
+    // moving a track in or out of ASIO-Guard when it's armed/disarmed),
+    // completely unrelated to the audio format actually changing. When
+    // that happens, skip re-priming the engine from scratch: none of it
+    // is needed, and all of it is either wasteful or actively harmful
+    // right at a moment the host may already be busy reconfiguring --
+    // reverb->ClearBuffers() would cut off whatever reverb tail is
+    // currently ringing out for no reason, and resetting lastSentValue
+    // to NaN forces a full parameter re-push on the very next block,
+    // which for the handful of CloudSeedCore parameter IDs that trigger
+    // UpdateLines() (see setEngineParameter()'s own comment) means
+    // re-triggering that heap-allocating delay-line rebuild for nothing.
+    // A genuine sample-rate or block-size change still always goes
+    // through the full re-prime below, exactly as before.
+    if (sampleRate == lastPreparedSampleRate && samplesPerBlock == lastPreparedSamplesPerBlock)
+        return;
+
+    lastPreparedSampleRate = sampleRate;
+    lastPreparedSamplesPerBlock = samplesPerBlock;
+
     reverb->SetSamplerate ((int) sampleRate);
     reverb->ClearBuffers();
 
@@ -127,13 +156,6 @@ void CloudShadeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
     smoothedMorphY.reset (blockRate, 0.03);
     smoothedMorphX.setCurrentAndTargetValue (params.morphX->load());
     smoothedMorphY.setCurrentAndTargetValue (params.morphY->load());
-
-    // Silent stand-in input fed to the engine while Freeze is on, so new
-    // material stops arriving but the engine keeps running (and its
-    // existing tail keeps circulating). See pushLiveParametersToEngine()
-    // and processBlock() below.
-    silenceBuffer.setSize (1, samplesPerBlock);
-    silenceBuffer.clear();
 }
 
 void CloudShadeAudioProcessor::releaseResources()

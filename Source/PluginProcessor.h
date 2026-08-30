@@ -181,6 +181,16 @@ private:
     double currentSampleRate = 48000.0;
     int currentPresetIndex = 0;
 
+    // What prepareToPlay() last actually configured the engine for -- so
+    // a call that hands back the EXACT same sample rate and block size
+    // (some hosts, including Cubase, do this as a side effect of their
+    // own internal reconfiguration, unrelated to anything actually
+    // changing here) can skip re-priming the engine from scratch. -1
+    // guarantees the very first real prepareToPlay() call never matches.
+    // See prepareToPlay()'s own comment in the .cpp.
+    double lastPreparedSampleRate = -1.0;
+    int lastPreparedSamplesPerBlock = -1;
+
     std::unique_ptr<Cloudseed::ReverbController> reverb;
 
     // Cached raw pointers to every parameter, fetched once in the
