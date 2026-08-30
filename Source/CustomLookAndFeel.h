@@ -61,4 +61,14 @@ public:
     // every clickable control in the plugin reads as one visual family.
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour,
                                 bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+
+    // The LOAD menu (see PluginEditor.cpp's showLoadPresetMenu()) is a
+    // real OS-level popup window, not a child component of the editor --
+    // so it draws with LookAndFeel_V4's own default look/size unless
+    // this is explicitly given to PopupMenu::setLookAndFeel() before the
+    // menu is shown (see the constructor's PopupMenu colours above for
+    // the rest of the theming; this covers the font, since the base
+    // class's own default -- 17pt -- reads noticeably bigger than
+    // everything else in the plugin).
+    juce::Font getPopupMenuFont() override;
 };

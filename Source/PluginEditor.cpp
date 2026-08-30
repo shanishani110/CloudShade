@@ -373,6 +373,13 @@ void CloudShadeAudioProcessorEditor::showLoadPresetMenu()
     constexpr int userItemBase    = 100;
 
     juce::PopupMenu menu;
+    // Otherwise this (being a real top-level popup window, not a child
+    // component of the editor) would draw with the OS/JUCE default look
+    // rather than CloudShade's own -- see getPopupMenuFont()'s comment in
+    // CustomLookAndFeel.h. Submenus (the Factory Presets one below)
+    // inherit this automatically from their parent menu's window, so
+    // this one call covers the whole menu tree.
+    menu.setLookAndFeel (&lookAndFeel);
     menu.addItem (importItemId, "Import from file...");
 
     juce::PopupMenu factoryMenu;

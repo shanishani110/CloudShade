@@ -8,6 +8,19 @@ CloudShadeLookAndFeel::CloudShadeLookAndFeel()
     setColour (juce::TextButton::buttonColourId, CloudShadeColours::panelAlt);
     setColour (juce::TextButton::textColourOffId, CloudShadeColours::cyan);
     setColour (juce::TextButton::textColourOnId, CloudShadeColours::cyan);
+
+    // ---- LOAD menu (PopupMenu) -- same navy/cyan language as everything
+    // else, rather than the OS's own default popup styling. ----
+    setColour (juce::PopupMenu::backgroundColourId, CloudShadeColours::panelAlt);
+    setColour (juce::PopupMenu::textColourId, CloudShadeColours::line);
+    setColour (juce::PopupMenu::headerTextColourId, CloudShadeColours::muted);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, CloudShadeColours::cyan.withAlpha (0.22f));
+    setColour (juce::PopupMenu::highlightedTextColourId, CloudShadeColours::cyan);
+}
+
+juce::Font CloudShadeLookAndFeel::getPopupMenuFont()
+{
+    return juce::Font (juce::FontOptions (14.0f, juce::Font::plain));
 }
 
 //==============================================================================
