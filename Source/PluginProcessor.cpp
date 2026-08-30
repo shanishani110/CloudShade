@@ -12,10 +12,16 @@
 #include "Presets.h"
 
 // Parameter is a namespace of plain int constants (Cloudseed::Parameter::
-// InputMix, etc. -- see cloudseed-core/Parameters.h), not a class or enum,
-// so bringing its members in unqualified needs a using-directive here, not
-// a using-declaration (which can't name a namespace).
-using namespace Cloudseed::Parameter;
+// InputMix, etc. -- see cloudseed-core/Parameters.h), not a class or enum.
+// Every call site below writes the qualified form Parameter::Interpolation,
+// Parameter::InputMix, and so on -- so what's needed is a second, shorter
+// name for Cloudseed::Parameter itself, not an import of its individual
+// members. A using-declaration can't name a namespace, and a using-directive
+// (using namespace X;) only unqualifies X's members -- it doesn't make X
+// itself usable as a prefix. A namespace alias does exactly what's needed:
+// it makes "Parameter" mean "Cloudseed::Parameter" here, so Parameter::XXX
+// keeps working unchanged everywhere below.
+namespace Parameter = Cloudseed::Parameter;
 
 //==============================================================================
 namespace
