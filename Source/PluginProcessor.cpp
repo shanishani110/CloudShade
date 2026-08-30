@@ -11,7 +11,11 @@
 #include "PluginEditor.h"
 #include "Presets.h"
 
-using Cloudseed::Parameter;
+// Parameter is a namespace of plain int constants (Cloudseed::Parameter::
+// InputMix, etc. -- see cloudseed-core/Parameters.h), not a class or enum,
+// so bringing its members in unqualified needs a using-directive here, not
+// a using-declaration (which can't name a namespace).
+using namespace Cloudseed::Parameter;
 
 //==============================================================================
 namespace

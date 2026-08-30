@@ -9,6 +9,14 @@ unchanged -- no DSP logic has been altered. CloudShade drives this engine
 through its public ReverbController class (see DSP/ReverbController.h);
 see Source/PluginProcessor.cpp for exactly how.
 
+One portability fix was made to Parameters.h: its FormatParameter()
+function used strcpy_s(), a Windows-only C runtime function that doesn't
+exist under macOS/clang. It's replaced with snprintf() -- the exact same
+pattern the rest of that function already uses for every other string it
+formats -- with identical bounds-safe behaviour. Nothing about what
+FormatParameter() computes or returns has changed, only how it copies a
+literal string into the caller's buffer.
+
 Per the MIT license below, and per Ghost Note Audio's own request in
 their README ("Please credit Ghost Note Audio as the original author of
 this code"), CloudShade's in-app About panel credits Ghost Note Audio
