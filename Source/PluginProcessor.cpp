@@ -697,9 +697,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout CloudShadeAudioProcessor::cr
         params.push_back (std::make_unique<juce::AudioParameterFloat> (id, name, unitRange, defaultValue, attributes));
     };
 
-    // Defaults throughout match the "Deep Tide" factory preset (see
-    // Presets.h) so a freshly-loaded plugin already sounds like something,
-    // not silence.
+    // Defaults throughout come from Ghost Note Audio's own "Dark Plate"
+    // factory program in CloudSeedCore, carried over through CloudShade's
+    // curated knob set, so a freshly-loaded plugin already sounds like
+    // something, not silence -- see Presets.h for the factory preset
+    // library layered on top of these.
 
     // ---- Input ----
     addFloat (ParamIDs::inputMix, "Input Mix", 0.235f);
@@ -730,7 +732,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout CloudShadeAudioProcessor::cr
     addFloat (ParamIDs::lineDecay,  "Line Decay",      0.635f);
     addFloat (ParamIDs::modAmount,  "Tank Mod Amount", 0.272f);
     addFloat (ParamIDs::modRate,    "Tank Mod Rate",   0.229f);
-    addBool  (ParamIDs::prePost,    "Diffusion Post",  true); // matches Deep Tide (LateMode = 1 = Post)
+    addBool  (ParamIDs::prePost,    "Diffusion Post",  true); // matches Dark Plate (LateMode = 1 = Post) -- see the comment above
 
     // ---- Tone / EQ ----
     addFloat (ParamIDs::lowShelf,  "Low Shelf",  0.556f);
@@ -739,10 +741,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout CloudShadeAudioProcessor::cr
     addFloat (ParamIDs::crossSeed, "Cross Seed", 0.0f);
 
     // ---- Output ----
-    // Mix defaults to 100% wet, not the Deep Tide preset's own dry/wet
-    // balance (unlike every other knob's default above) -- a freshly
-    // loaded plugin should be fully wet until the user (or a factory
-    // preset -- see Presets.h) dials in some dry signal deliberately.
+    // Mix defaults to 100% wet, not Dark Plate's own dry/wet balance
+    // (unlike every other knob's default above) -- a freshly loaded
+    // plugin should be fully wet until the user (or a factory preset --
+    // see Presets.h, all of which explicitly keep Mix at 100% too)
+    // dials in some dry signal deliberately.
     addPercentFloat (ParamIDs::mix, "Mix", 1.0f);
     addFloat (ParamIDs::earlyOut, "Early Out", 0.45f);
     addFloat (ParamIDs::lateOut,  "Late Out",  0.661f);
