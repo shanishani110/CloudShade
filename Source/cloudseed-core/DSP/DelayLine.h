@@ -147,6 +147,14 @@ namespace Cloudseed
 
 		void SetSamplerate(int samplerate)
 		{
+			// delay (ModulatedDelay) wasn't being told the real sample
+			// rate at all before -- harmless while all it needed
+			// samplerate-independent inputs (ModRate arrives already
+			// pre-divided by samplerate -- see ReverbChannel::
+			// UpdateLines()), but its new delay-length glide (see
+			// ModulatedDelay::currentDelay) needs to know the real rate
+			// to time itself correctly.
+			delay.SetSamplerate(samplerate);
 			diffuser.SetSamplerate(samplerate);
 			lowPass.SetSamplerate(samplerate);
 			lowShelf.SetSamplerate(samplerate);
