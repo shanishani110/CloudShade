@@ -160,7 +160,22 @@ void CloudShadeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
 
 void CloudShadeAudioProcessor::releaseResources()
 {
-    reverb->ClearBuffers();
+    // Deliberately does NOT call reverb->ClearBuffers() here. That used
+    // to run unconditionally on every call -- but releaseResources() is
+    // "the host is pausing/stopping playback", not "the audio format is
+    // changing", and some hosts (Cubase, as a side effect of moving a
+    // track in or out of ASIO-Guard on arm/disarm) call this and then
+    // resume moments later with the exact same sample rate and block
+    // size. Hard-zeroing every delay line's circulating state right then
+    // is an abrupt cut of whatever reverb tail is currently ringing out
+    // -- audible as a click the instant processing resumes, regardless
+    // of the Dry/Wet balance, since it's the WET signal itself getting
+    // chopped. A genuine sample-rate or block-size change still clears
+    // everything correctly -- that path is prepareToPlay()'s
+    // reverb->ClearBuffers() call (see its own comment), which still
+    // always runs when the format actually changes. There's nothing
+    // here that needs freeing on every stop -- the engine's buffers are
+    // fixed-size and already allocated for the plugin's whole lifetime.
 }
 
 #ifndef JucePlugin_PreferredChannelConfigurations
