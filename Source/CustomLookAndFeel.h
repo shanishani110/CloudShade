@@ -38,6 +38,17 @@ namespace CloudShadeColours
 }
 
 //==============================================================================
+// The one embedded display font the plugin family shares: Bebas Neue,
+// used for the "SHANI ARSHAD" byline (header + About screen credit) so it
+// renders identically everywhere, regardless of whether that font happens
+// to be installed on the machine running the plugin. See
+// CloudShadeFonts::getBebasNeueTypeface() in CustomLookAndFeel.cpp.
+namespace CloudShadeFonts
+{
+    juce::Typeface::Ptr getBebasNeueTypeface();
+}
+
+//==============================================================================
 class CloudShadeLookAndFeel : public juce::LookAndFeel_V4
 {
 public:

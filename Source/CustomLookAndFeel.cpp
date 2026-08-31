@@ -1,5 +1,15 @@
 #include "CustomLookAndFeel.h"
+#include <BinaryData.h>
 
+//==============================================================================
+juce::Typeface::Ptr CloudShadeFonts::getBebasNeueTypeface()
+{
+    static juce::Typeface::Ptr typeface = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::BebasNeueRegular_ttf, BinaryData::BebasNeueRegular_ttfSize);
+    return typeface;
+}
+
+//==============================================================================
 CloudShadeLookAndFeel::CloudShadeLookAndFeel()
 {
     setColour (juce::Slider::textBoxTextColourId, CloudShadeColours::line);

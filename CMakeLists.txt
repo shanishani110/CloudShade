@@ -35,6 +35,14 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
 # project always builds against the same JUCE version.
 add_subdirectory(../../JUCE JUCE)
 
+# Embeds Source/Fonts/BebasNeue-Regular.ttf so the "SHANI ARSHAD" byline
+# (header + About screen) renders in Bebas Neue on every machine, whether
+# or not that font happens to be installed system-wide -- see CloudShadeFonts
+# in CustomLookAndFeel.h/.cpp.
+juce_add_binary_data(CloudShadeBinaryData
+    SOURCES
+        Source/Fonts/BebasNeue-Regular.ttf)
+
 juce_add_plugin(CloudShade
     COMPANY_NAME "Shani Arshad"
     BUNDLE_ID "com.shaniarshad.cloudshade"
@@ -81,6 +89,7 @@ target_compile_definitions(CloudShade PUBLIC
     MAX_STR_SIZE=32)
 
 target_link_libraries(CloudShade PRIVATE
+    CloudShadeBinaryData
     juce::juce_audio_utils
     juce::juce_dsp
     PUBLIC
